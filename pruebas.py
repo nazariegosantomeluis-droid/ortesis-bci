@@ -5281,6 +5281,34 @@ def sin_estimulo_visible():
 
 
 @prueba
+def sin_flujo_eeg():
+    """Sin flujo de EEG al arrancar el backend real ya no sale un traceback: el aviso de NO GO (CP1, sin muestras,
+    con que hacer) va a la consola y al tablero por un flujo Estado propio, y el proceso sale con SALIDA_NO_GO."""
+    import json
+    import orquestador
+    import hardware as hw
+    publicados, original_backend, original_pub = [], orquestador.BackendReal, orquestador._publicar_estado_suelto
+
+    def sin_casco(a):
+        raise hw.SinFlujoEEG('No encontre el flujo de EEG (name=EEG).')
+    orquestador.BackendReal, orquestador._publicar_estado_suelto = sin_casco, publicados.append
+    try:
+        orquestador.main(['real', '--ortesis-sim'])
+        raise AssertionError('no salio')
+    except SystemExit as e:
+        assert e.code == config.SALIDA_NO_GO, e.code
+    finally:
+        orquestador.BackendReal, orquestador._publicar_estado_suelto = original_backend, original_pub
+    ev = publicados[0]
+    assert ev['tipo'] == 'detenida' and ev['n'] == 1 and 'EEG' in ev['motivo'], ev
+    assert 'ver_flujos.py' in json.dumps(ev)
+    roto = orquestador.anunciar_sin_arrancar(orquestador.argumentos(['real']), 1, 'x', {},
+                                             publicar=lambda ev: (_ for _ in ()).throw(OSError('sin red')))
+    assert roto['n'] == 1                                                     # un fallo al publicar no rompe nada
+    return 'sin EEG: CP1 con que hacer en consola y tablero, y salida 4 (antes, traceback)'
+
+
+@prueba
 def detencion_texto():
     """detencion.py: que dice la parada de cada CP (el arbol de docs/DOMINGO.md, seccion 5), con los numeros que decidieron el NO GO."""
     import json
@@ -5890,7 +5918,7 @@ RAPIDAS = ['contrato', 'vigilante', 'semaforo_piloto', 'retroceso', 'agente_basi
            'paso_sin_movimiento',
            'iic_estimador', 'gemelo_embodiment',
            'orquestador_ajenos', 'cuestionario', 'deriva_reloj', 'plan_caos', 'caos_sim',
-           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
+           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
            'detector_umbral_anidado', 'decoder_preentrenado', 'intervalo_por_ensayos', 'senal_valida', 'ortesis_sin_ack',
            'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
            'estado_sistema', 'memoria_sesiones',

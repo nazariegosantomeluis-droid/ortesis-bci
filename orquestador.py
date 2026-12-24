@@ -1728,12 +1728,37 @@ def anunciar_detencion(orq, a):
     if ng is None:
         n = config.DETENCION_CP_POR_ESTADO.get(orq.fsm.estado)
         ng = {'n': n, 'motivo': 'la sesion se detuvo antes del lazo; la consola dice por que', 'datos': {}}
-    usb_json = getattr(a, 'ortesis_usb', None)
-    usb = not (getattr(a, 'ortesis_sim', False) or getattr(a, 'ortesis_udp', None))
-    ev = detencion.evento(ng['n'], ng['motivo'], ng['datos'], usb_json or (getattr(a, 'puerto', None) if usb else None),
-                          simulada=bool(getattr(a, 'ortesis_sim', False)), bandera='--ortesis-usb' if usb_json else '--puerto')
+    ev = _evento_detencion(ng['n'], ng['motivo'], ng['datos'], a)
     orq.salidas.estado(**ev)
     aviso('\n' + detencion.texto_consola(ev))
+    return ev
+
+
+def _evento_detencion(n, motivo, datos, a):
+    usb_json = getattr(a, 'ortesis_usb', None)
+    usb = not (getattr(a, 'ortesis_sim', False) or getattr(a, 'ortesis_udp', None))
+    return detencion.evento(n, motivo, datos, usb_json or (getattr(a, 'puerto', None) if usb else None),
+                            simulada=bool(getattr(a, 'ortesis_sim', False)), bandera='--ortesis-usb' if usb_json else '--puerto')
+
+
+def _publicar_estado_suelto(ev, espera_s=3.0):
+    """Publica un evento en un flujo Estado propio, para cuando el orquestador no llego a crear sus Salidas.
+    Espera a que el tablero se conecte al flujo nuevo (tarda) y deja un momento antes de cerrar."""
+    salida = StreamOutlet(config.crear_info('Estado'))
+    salida.wait_for_consumers(espera_s)
+    salida.push_sample([json.dumps(ev, default=float)])
+    time.sleep(0.5)
+
+
+def anunciar_sin_arrancar(a, n, motivo, datos, publicar=None):
+    """El NO GO llego antes de que existiera el Orquestador (no aparecio el flujo de EEG): lo mismo que
+    anunciar_detencion (consola y aviso grande en el tablero), con su propio flujo Estado."""
+    ev = _evento_detencion(n, motivo, datos, a)
+    aviso('\n' + detencion.texto_consola(ev))
+    try:
+        (publicar or _publicar_estado_suelto)(ev)
+    except Exception as e:                           # el aviso es una cortesia
+        aviso(f'  AVISO: no se pudo anunciar la detencion en el tablero ({type(e).__name__}: {e}).')
     return ev
 
 
@@ -1814,7 +1839,17 @@ def main(argv=None):
     if a.reanudar:
         inst = cargar_instantanea()
         a = argumentos_reanudados(inst, a)
-    backend = BackendSim(a) if a.backend == 'sim' else BackendReal(a)
+    if a.backend == 'sim':
+        backend = BackendSim(a)
+    else:
+        import hardware as hw
+        try:
+            backend = BackendReal(a)
+        except hw.SinFlujoEEG as e:                   # antes salia un traceback sin aviso ni codigo 4
+            aviso(str(e))
+            anunciar_sin_arrancar(a, 1, 'no aparecio el flujo de EEG (casco, puente_lsl.py o gemelo sin lanzar)',
+                                  {'sin_muestras': True})
+            sys.exit(config.SALIDA_NO_GO)
     codigo = correr(Orquestador(backend, a, inst), a)
     if codigo:
         sys.exit(codigo)                              # un NO GO detuvo la sesion: quien la lanzo lo sabe

@@ -140,6 +140,10 @@ def cortar_epoca(x, t, t0, fs, antes=-config.EPOCA_ERRP[0], despues=config.EPOCA
     return e - e[:, :int(antes * fs)].mean(axis=1, keepdims=True)
 
 
+class SinFlujoEEG(RuntimeError):
+    """No aparecio el flujo de EEG al arrancar (casco apagado, puente o gemelo sin lanzar)."""
+
+
 def origen_del_flujo(inlet, timeout=2.0):
     """Quien publica el flujo segun su descripcion LSL (config.ORIGEN_LSL): config.ORIGEN_GEMELO para el
     gemelo; '' para el casco (puente_lsl.py o la app UnicornLSL no lo ponen) o si no se puede leer."""
@@ -192,7 +196,7 @@ class EntradaEEG:
         self._llegadas = deque(maxlen=2000)       # (instante de llegada, muestras): tasa real
         self.inlet = self._resolver(timeout, estricto=True)
         if self.inlet is None:
-            raise RuntimeError(f"No encontre el flujo de EEG ({self.etiqueta}). "
+            raise SinFlujoEEG(f"No encontre el flujo de EEG ({self.etiqueta}). "
                                f"¿Esta corriendo puente_lsl.py, el gemelo o la app UnicornLSL?")
         n = int(segundos * self.fs)
         self._x, self._t = deque(maxlen=n), deque(maxlen=n)
