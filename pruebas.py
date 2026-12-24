@@ -1070,6 +1070,45 @@ def senal_sham():
     return "'nula' deja P_hat en el prior; 'recientes' permuta sin repetir ni adelantar; intervalo de la diferencia"
 
 
+@prueba
+def chequeo_umbral_detector():
+    """Issue #20: el chequeo predictivo (CUSUM) cuenta las detecciones con el mismo umbral con que se
+    miden sens y espec (cfg.umbral_detector, el de Neyman-Pearson), no con 0.5 fijo; un detector sin
+    informacion (el sham 'nula') no lo mueve; el orquestador le pasa ese umbral al agente al preparar
+    y cuando el detector co-adaptativo cambia de modelo."""
+    import types
+    from agente_errp import AgenteErrP, ConfigAgente, SenalSham
+
+    def cusum(umbral, p_errp, sens=0.8, espec=0.9, pasos=3):
+        ag = AgenteErrP([1.0], 0.0, ConfigAgente(salida_detector='calibrada', p_error_calibracion=0.3,
+                                                 umbral_detector=umbral, usar_sesgo=False))
+        for _ in range(pasos):                       # p' = 0.95: el agente predice ~5 % de error
+            ag.decidir([3.0])
+            ag.actualizar(p_errp, False, 1.0, sens, espec)
+        return ag.cusum_pred
+
+    assert cusum(0.3, 0.4) > 2.0, 'con umbral NP 0.3, p_errp 0.4 es una deteccion y el CUSUM sube'
+    assert cusum(0.5, 0.4) == 0.0, 'con 0.5 la misma epoca no cuenta (lo que hacia antes)'
+    assert cusum(0.6, 0.55) == 0.0, 'con umbral NP 0.6, p_errp 0.55 ya no es deteccion'
+    assert ConfigAgente().umbral_detector == 0.5, 'el defecto (simulador, binaria) no cambia'
+    nula = SenalSham('nula')
+    p, s, e = nula(0.99, ConfigAgente(p_error_calibracion=0.3))
+    assert cusum(0.1, p, s, e, pasos=10) == 0.0, "el sham 'nula' (sens = espec = 0.5) no mueve el chequeo"
+
+    import orquestador
+    a = orquestador.argumentos(['sim', '--ciclo', '0', '--semilla', '3', '--pasos_estatico', '5'])
+    orq = orquestador.Orquestador(orquestador.BackendSim(a), a)
+    original = orq.b.preparar
+    orq.b.preparar = lambda o: dict(original(o), umbral=0.31)
+    assert orq.preparar()
+    assert orq.agente.cfg.umbral_detector == orq.umbral_errp == 0.31
+    orq.b.coadapta = types.SimpleNamespace(version=2)
+    orq.detector_cambiado(types.SimpleNamespace(sens=0.8, espec=0.92, umbral=0.27, p_error_cal=0.3))
+    assert orq.agente.cfg.umbral_detector == orq.umbral_errp == 0.27
+    return ('CUSUM con el umbral del detector (0.3: sube; 0.5: no); el sham nula no lo mueve; '
+            'el orquestador pasa el umbral al preparar y al cambiar de detector')
+
+
 def _sesion_sham(semilla, orden, fuente=config.SHAM_ERRP_FUENTE, extra=()):
     import orquestador
     a = orquestador.argumentos(['sim', '--ciclo', '0', '--semilla', str(semilla), '--pasos_estatico', '20', '--sham',
@@ -5803,7 +5842,7 @@ RAPIDAS = ['contrato', 'vigilante', 'semaforo_piloto', 'retroceso', 'agente_basi
            'paso_sin_movimiento',
            'iic_estimador', 'gemelo_embodiment',
            'orquestador_ajenos', 'cuestionario', 'deriva_reloj', 'plan_caos', 'caos_sim',
-           'caos_agente_vs_sombra', 'senal_sham', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
+           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
            'detector_umbral_anidado', 'decoder_preentrenado', 'intervalo_por_ensayos', 'senal_valida', 'ortesis_sin_ack',
            'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
            'estado_sistema', 'memoria_sesiones',

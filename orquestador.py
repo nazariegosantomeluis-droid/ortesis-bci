@@ -971,6 +971,7 @@ class Orquestador:
         self.preparacion = {k: (np.asarray(v, dtype=float).tolist() if k == 'w0' else v) for k, v in p.items()}
         cfg = ConfigAgente(modo=self.a.modo, sens=p['sens'], espec=p['espec'], eta_beta=self.a.eta,
                            salida_detector=p['salida'], p_error_calibracion=p['p_error_cal'],
+                           umbral_detector=p['umbral'],   # el mismo con que se cuentan sens/espec vivas
                            usar_sesgo=not self.a.sin_sesgo)
         self.agente = AgenteErrP(p['w0'], p['c0'], cfg)
         self.umbral_errp = p['umbral']
@@ -1008,7 +1009,7 @@ class Orquestador:
         """El detector co-adaptativo cambio de modelo: umbral, agente y ConfianzaDetector se
         actualizan juntos para seguir siendo coherentes con el modelo vigente."""
         sens, espec = float(np.clip(det.sens, 0.51, 0.99)), float(np.clip(det.espec, 0.51, 0.99))
-        self.umbral_errp = det.umbral
+        self.umbral_errp = self.agente.cfg.umbral_detector = det.umbral
         self.agente.cfg.sens, self.agente.cfg.espec = sens, espec
         self.agente.cfg.p_error_calibracion = det.p_error_cal
         self.confianza.rebase(sens, espec)

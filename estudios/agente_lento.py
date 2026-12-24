@@ -148,7 +148,8 @@ def preparar(semilla, salida=print):
 # ------------------------------------------------------------ el agente y sus variantes
 class Agente(AgenteErrP):
     """El agente de siempre con ganchos para las ablaciones (agente_errp.py no se toca)."""
-    umbral_cambio = None        # None: el chequeo predictivo cuenta p_errp > 0.5, como hoy
+    umbral_cambio = None        # None: el chequeo cuenta con cfg.umbral_detector (el del detector, como hoy);
+                                # 0.5: como antes del arreglo del issue #20
     sin_fiabilidad = False      # True: P_hat no escala el LLR calibrado por la fiabilidad
     transformar = None          # p_errp -> p_errp' antes de usarla (recalibracion candidata)
     prior_al_cambio = None      # p. ej. 0.5: al detectar un cambio, el prior de error vuelve ahi
@@ -180,7 +181,7 @@ class Agente(AgenteErrP):
         return super()._detectar_cambio(dec, detectado, sens, espec)
 
 
-def lazo(mod, semilla_lazo, salida='calibrada', umbral_cambio=False, sin_fiabilidad=False, transformar=None,
+def lazo(mod, semilla_lazo, salida='calibrada', umbral_cambio=None, sin_fiabilidad=False, transformar=None,
          prior_al_cambio=None, prior_momentos=None, alfa_prior=None, coadaptar=False, prior_prediccion=None,
          evidencia_nula=False, cfg_agente=None):
     """Una sesion del lazo (estatico + adaptativo con perturbacion). Devuelve una fila por paso.
@@ -195,14 +196,13 @@ def lazo(mod, semilla_lazo, salida='calibrada', umbral_cambio=False, sin_fiabili
     rng = np.random.default_rng(semilla_lazo + 7)       # metas y latencias: iguales en cada variante
     sens, espec = (float(np.clip(v, 0.51, 0.99)) for v in (det.sens, det.espec))
     cfg = ConfigAgente(modo='bayes', sens=sens, espec=espec, salida_detector=salida,
-                       p_error_calibracion=det.p_error_cal,
-                       umbral_detector=det.umbral if salida == 'binaria' else 0.5)
+                       p_error_calibracion=det.p_error_cal, umbral_detector=det.umbral)
     if alfa_prior is not None:
         cfg.alfa_prior = alfa_prior
     for k, v in (cfg_agente or {}).items():            # estudios/prior_por_paso.py
         setattr(cfg, k, v)
     ag = Agente(dec.w0, dec.c0, cfg)
-    ag.umbral_cambio = det.umbral if umbral_cambio else None
+    ag.umbral_cambio = umbral_cambio
     ag.sin_fiabilidad = sin_fiabilidad
     ag.transformar = transformar(mod) if transformar else None
     ag.prior_al_cambio, ag.prior_momentos, ag.umbral_momentos = prior_al_cambio, prior_momentos, det.umbral
@@ -212,7 +212,7 @@ def lazo(mod, semilla_lazo, salida='calibrada', umbral_cambio=False, sin_fiabili
     if coadaptar:
         def al_cambiar(nuevo):                           # lo que hace Orquestador.detector_cambiado
             s_, e_ = (float(np.clip(v, 0.51, 0.99)) for v in (nuevo.sens, nuevo.espec))
-            umbral[0] = nuevo.umbral
+            umbral[0] = ag.cfg.umbral_detector = nuevo.umbral
             ag.cfg.sens, ag.cfg.espec, ag.cfg.p_error_calibracion = s_, e_, nuevo.p_error_cal
             conf.rebase(s_, e_)
         co = hw.DetectorCoadaptativo(det, mod['X_cal'], mod['y_cal'], config.COADAPTAR_CADA,
@@ -300,7 +300,7 @@ BASE = 'calibrada (hoy)'
 VARIANTES = {
     BASE: {},
     'binaria (como el simulador)': {'salida': 'binaria'},
-    'calibrada + chequeo predictivo con el umbral del detector': {'umbral_cambio': True},
+    'calibrada + chequeo predictivo con 0.5 fijo (antes del issue #20)': {'umbral_cambio': 0.5},
     'calibrada + sin escalar el LLR por la fiabilidad': {'sin_fiabilidad': True},
     'calibrada + Platt en logit': {'transformar': platt_en_logit},
     'calibrada + prior rapido (alfa 0.10)': {'alfa_prior': 0.10},
@@ -308,7 +308,7 @@ VARIANTES = {
     'calibrada + prior por momentos (alfa 0.10)': {'prior_momentos': 0.10},
     'binaria + prior a 0.5 al detectar un cambio': {'salida': 'binaria', 'prior_al_cambio': 0.5},
     'calibrada + prior a 0.5 solo si el cambio es por prediccion': {'prior_prediccion': 0.5},
-    'calibrada + lo mismo, con el umbral del detector en el chequeo': {'prior_prediccion': 0.5, 'umbral_cambio': True},
+    'calibrada + lo mismo, con 0.5 fijo en el chequeo': {'prior_prediccion': 0.5, 'umbral_cambio': 0.5},
     'CONTROL sin evidencia del ErrP: calibrada (hoy)': {'evidencia_nula': True},
     'CONTROL sin evidencia del ErrP: prior a 0.5 al detectar un cambio': {'evidencia_nula': True, 'prior_al_cambio': 0.5},
     'CONTROL sin evidencia del ErrP: prior a 0.5 solo por prediccion': {'evidencia_nula': True, 'prior_prediccion': 0.5},
