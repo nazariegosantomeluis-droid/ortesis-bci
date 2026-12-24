@@ -2896,6 +2896,43 @@ def ortesis_serial_reconecta():
 
 
 @prueba
+def telemetria_usb_en_movimiento():
+    """Firmware 1.4: por USB la telemetria sale cada 40 ms mientras el servo se mueve (linea corta). Con la de 200 ms
+    del 1.3 el inicio de un paso chico salia tarde (la epoca del ErrP se corta ahi): se mide contra el firmware
+    simulado con y sin la telemetria rapida. La linea corta no borra lo que no trae (vigilancia, i_ma) en el cliente."""
+    import numpy as np
+    import hardware
+    import ortesis_udp_sim as sim
+
+    def errores(rapida):
+        fw = sim.FirmwareSimulado(usb=True, origen_ms=1_234_567)
+        fw.telemetria_rapida = rapida
+        fw.iniciar()
+        o = hardware.OrtesisUSB('COMX', abrir=lambda: fw.serie)
+        try:
+            time.sleep(1.2)
+            p, e = 0.5, []
+            o.mover(p)
+            time.sleep(0.8)
+            for k in range(8):
+                p += 0.04 if k % 2 == 0 else -0.04                    # pasos de 0.04: el caso dificil
+                seq, t_ack, _ = o.mover(p)
+                t0, _ = o.inicio_movimiento(seq, t_ack)              # con o sin telemetria: el error de lo que se usa
+                e.append(abs(t0 - (t_ack + hardware.latencia_mecanica_simulada(seq, 0))) * 1000)
+                time.sleep(0.3)
+            assert 'vigilancia' in o.ultima_tel and 'i_ma' in o.ultima_tel, o.ultima_tel
+            return np.array(e)
+        finally:
+            o.cerrar()
+            fw.detener()
+    lenta, rapida = errores(False), errores(True)
+    assert rapida.max() < 60, rapida                                  # el ciclo del simulado es de 20 ms
+    assert lenta.mean() > rapida.mean() + 10, (lenta, rapida)
+    return (f'paso de 0.04: error del inicio medio {lenta.mean():.0f} ms (|max| {lenta.max():.0f}) con 200 ms y '
+            f'{rapida.mean():.0f} ms (|max| {rapida.max():.0f}) con 40 ms en movimiento (firmware simulado)')
+
+
+@prueba
 def ortesis_usb():
     """OrtesisUSB (firmware 1.3 por el cable, JSON por lineas) contra el firmware simulado con un puerto serie en
     memoria, sin placa ni pty: ACK en el reloj de LSL con seq de uno en uno pese a los latidos, texto y JSON roto
@@ -5920,7 +5957,7 @@ RAPIDAS = ['contrato', 'vigilante', 'semaforo_piloto', 'retroceso', 'agente_basi
            'orquestador_ajenos', 'cuestionario', 'deriva_reloj', 'plan_caos', 'caos_sim',
            'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
            'detector_umbral_anidado', 'decoder_preentrenado', 'intervalo_por_ensayos', 'senal_valida', 'ortesis_sin_ack',
-           'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
+           'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'telemetria_usb_en_movimiento', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
            'estado_sistema', 'memoria_sesiones',
            'demo_comandos', 'banderas_ortesis_usb', 'demo_ortesis_udp', 'demo_firmware_simulado', 'demo_revisiones', 'demo_limpiar_modelos', 'demo_esperar_flujo', 'demo_procesos', 'demo_lanzar_simulado', 'visor_eeg', 'toques_electrodos', 'senal_neutra', 'decoder_canales_mi', 'mano_virtual_logica', 'mano_virtual_ventana_falsa', 'ventana_mi_lazo', 'cp1_red_robusto', 'detencion_texto', 'detencion_orquestador', 'tablero_detenida', 'sensor_fuerza']
 CON_LSL = ['detector_coadaptativo', 'reanudar', 'reconexion_eeg', 'silencio_sin_recrear', 'dos_flujos_eeg', 'entrada_unicorn',

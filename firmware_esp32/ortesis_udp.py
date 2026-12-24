@@ -105,7 +105,7 @@ class OrtesisUDP:
                         self._acks[m['ack']] = (t, m['t_ms'])
                         self._cv.notify_all()
             else:
-                self.tel, self.t_tel = m, t
+                self.tel, self.t_tel = {**self.tel, **m}, t     # la línea corta del 1.4 (USB en movimiento) trae menos campos
                 paro = bool(m.get('paro'))
                 if paro != self.paro:
                     self.paro = paro

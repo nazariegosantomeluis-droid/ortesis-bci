@@ -721,7 +721,8 @@ class _OrtesisJSON(_OrtesisBase):
         Si el ACK no llega: (seq, None, nan), como OrtesisSerial.
       - Un solo grado de libertad: fraccion va a `cierre` (dedos) y a `pulgar`. `dur_ms` se ignora:
         la velocidad la limita el firmware (90 grados/s).
-      - La telemetria es lenta (10 Hz por Wi-Fi, 5 Hz por USB; la del protocolo M/A/T, 50 Hz): el
+      - La telemetria es lenta (10 Hz por Wi-Fi, 5 Hz por USB en reposo y 25 Hz en movimiento desde el firmware 1.4;
+        la del protocolo M/A/T, 50 Hz): el
         inicio real del movimiento (inicio_movimiento) se extrapola con la velocidad del servo. Ojo:
         el 'cierre' de la telemetria es la posicion que el firmware ORDENA al servo, no una medida.
       - lecturas() agrega 'paro' y 'bloqueo' del firmware; el Vigilante pasa el paro a ROJO.
@@ -806,6 +807,8 @@ class _OrtesisJSON(_OrtesisBase):
                 self._cv.notify_all()
 
     def _telemetria_udp(self, m, t):
+        if self.ultima_tel:                           # la linea corta del firmware 1.4 (USB en movimiento) trae menos campos
+            m = {**self.ultima_tel, **m}
         self.t_tel, self.ultima_tel = t, m
         if isinstance(m.get('ang'), dict) and m['ang'].get('dedos'):
             self.ang = m['ang']['dedos']          # por USB 'ang' llega una vez por segundo: se recuerda

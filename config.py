@@ -324,11 +324,16 @@ PUERTO_ORTESIS_UDP = 8888
 #               "vigilancia", "ang", "msg", "ver", "t_ms"}
 # Por el cable USB (firmware 1.3, hardware.OrtesisUSB): el MISMO JSON, una linea por mensaje a BAUDIOS, y estas
 # mismas constantes UDP_* (latido, espera del ACK, seq de latidos, errp, velocidad). Diferencias del firmware:
-#   - telemetria cada 200 ms y solo mientras llegan ordenes por USB (2 s); "ang" y "ver" una vez por segundo;
+#   - telemetria cada USB_TELEMETRIA_MS y solo mientras llegan ordenes por USB (2 s); "ang" y "ver" una vez por
+#     segundo; desde el firmware 1.4, cada USB_TELEMETRIA_MOVIMIENTO_MS mientras un servo se mueve, en una linea
+#     corta {"seq", "cierre", "pulgar", "paro", "bloqueo", "t_ms"} (el cliente conserva los demas campos);
 #   - el ACK sale una sola vez por cada seq nuevo (por eso los latidos numeran aparte);
 #   - por el mismo cable salen lineas de texto que no son JSON (saludo "Adaptrode 1.3 ...", "cal_ok ...",
 #     "error en el ciclo: ..."): el cliente las ignora;
 #   - el puerto se abre con DTR y RTS en False para no reiniciar la ESP32.
+USB_TELEMETRIA_MS  = 200       # firmware: CFG['tel_usb_ms']
+USB_TELEMETRIA_MOVIMIENTO_MS = 40   # firmware 1.4: CFG['tel_usb_mov_ms']. Con 200 ms el inicio de un paso de 0.04
+                                    # salia hasta 143 ms tarde (firmware simulado); la epoca del ErrP se corta ahi
 UDP_LATIDO_S       = 0.1       # el firmware abre la mano si pasan 0.5 s sin ordenes: la PC repite el estado cada 100 ms
 UDP_ESPERA_ACK_S    = 0.3       # un ACK que tarda mas cuenta como perdido (el mismo plazo que por USB)
 UDP_TELEMETRIA_VIVA_S = 1.0     # sin telemetria en este tiempo, la ortesis cuenta como desconectada

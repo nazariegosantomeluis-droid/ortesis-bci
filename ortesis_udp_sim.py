@@ -4,7 +4,7 @@ orquestador sin la placa. Por UDP (por omision) o por un cable USB en memoria (u
 solo para las pruebas; un COM de verdad necesitaria un par de puertos virtuales).
 
 Modela lo que importa del firmware: ACK inmediato con su propio reloj en ms (otro origen y 30 ppm de
-deriva), telemetria cada 100 ms por Wi-Fi o cada 200 ms por USB (esta solo mientras llegan ordenes por el
+deriva), telemetria cada 100 ms por Wi-Fi o cada 200 ms por USB, 40 ms mientras el servo se mueve (esta solo mientras llegan ordenes por el
 cable, con 'ang' y 'ver' una vez por segundo y el saludo de texto al arrancar, como el 1.3), vigilancia (sin
 ordenes durante 0.5 s abre la mano despacio), servos con velocidad limitada y, opcionalmente, el paro de
 emergencia y el bloqueo. Cada cambio de meta empieza a moverse `latencia_mecanica_simulada(seq, semilla)`
@@ -28,7 +28,8 @@ VEL_MAX = 90.0                  # grados por segundo (firmware: CFG['vel_max'])
 VEL_RELAJAR = 30.0              # al abrir por vigilancia
 VIGILANCIA_S = 0.5
 ABIERTA, CERRADA = 20.0, 150.0  # angulos de fabrica de los dedos
-USB_TELEMETRIA_S = 0.2          # firmware 1.3: telemetria por USB cada 200 ms...
+USB_TELEMETRIA_S = config.USB_TELEMETRIA_MS / 1000            # firmware: telemetria por USB en reposo...
+USB_TELEMETRIA_MOV_S = config.USB_TELEMETRIA_MOVIMIENTO_MS / 1000   # ...y mientras el servo se mueve (1.4)
 USB_ORDENES_VIVAS_S = 2.0       # ...mientras la ultima orden por USB tenga menos de 2 s (usb_hasta)
 
 
@@ -97,7 +98,8 @@ class FirmwareSimulado:
         self.vigilancia, self.paro, self.bloqueo = True, False, False
         self.perder_acks = set()                         # seq cuyo ACK no se manda (pruebas)
         self.cliente, self.ultimo_cmd, self.ultimo_seq_ack, self.ultima_tel = None, None, None, 0.0
-        self.usb_hasta, self.n_tel_usb = None, 0         # USB: hasta cuando hay telemetria y cuantas van
+        self.usb_hasta, self.ultima_completa = None, -10.0  # USB: hasta cuando hay telemetria; ultima con 'ang'
+        self.telemetria_rapida = True                    # False: como el firmware 1.3 (siempre 200 ms)
         self.recibidos, self.acks = [], []               # (seq, hora de llegada) y (seq, t_ms) para las pruebas
         self.p, self.destellos = None, []                # nivel del nervio de luz y hora de llegada de cada mensaje con errp
         self.descartar = None                            # pruebas: funcion(mensaje) -> True si ese datagrama se pierde en el Wi-Fi
@@ -165,11 +167,14 @@ class FirmwareSimulado:
                     self.acks.append((seq, t_ms))
                     self._contestar(json.dumps({'ack': seq, 't_ms': t_ms}), direccion)
 
-    def _telemetria(self, completa=True):
-        tel = {'seq': self.ultimo_seq_ack or 0, 'cierre': round(self.frac, 3), 'pulgar': round(self.frac, 3),
-               'i_ma': 0, 'fuerza': 0.0, 'paro': self.paro, 'bloqueo': self.bloqueo, 'vigilancia': self.vigilancia}
+    def _telemetria(self, completa=True, corta=False):
+        tel = {'seq': self.ultimo_seq_ack or 0, 'cierre': round(self.frac, 3), 'pulgar': round(self.frac, 3)}
+        if corta:
+            tel.update(paro=self.paro, bloqueo=self.bloqueo, t_ms=self.t_ms())
+            return json.dumps(tel)
+        tel.update(i_ma=0, fuerza=0.0, paro=self.paro, bloqueo=self.bloqueo, vigilancia=self.vigilancia)
         if completa:
-            tel.update(ang={'dedos': [ABIERTA, CERRADA], 'pulgar': [30.0, 120.0]}, ver='1.3-sim')
+            tel.update(ang={'dedos': [ABIERTA, CERRADA], 'pulgar': [30.0, 120.0]}, ver='1.4-sim')
         tel.update(msg='', t_ms=self.t_ms())
         return json.dumps(tel)
 
@@ -187,9 +192,14 @@ class FirmwareSimulado:
         tope = vel * self.periodo / (CERRADA - ABIERTA)
         self.frac += max(-tope, min(tope, meta - self.frac))
         if self.serie is not None:
-            if self.usb_hasta is not None and ahora < self.usb_hasta and ahora - self.ultima_tel >= USB_TELEMETRIA_S:
-                self.ultima_tel, self.n_tel_usb = ahora, self.n_tel_usb + 1
-                self.serie.escribir_esp(self._telemetria(completa=self.n_tel_usb % 5 == 1))
+            mov = self.telemetria_rapida and abs(meta - self.frac) > 1e-4
+            cada = USB_TELEMETRIA_MOV_S if mov else USB_TELEMETRIA_S
+            if self.usb_hasta is not None and ahora < self.usb_hasta and ahora - self.ultima_tel >= cada:
+                self.ultima_tel = ahora
+                completa = not mov and ahora - self.ultima_completa >= 1.0
+                if completa:
+                    self.ultima_completa = ahora
+                self.serie.escribir_esp(self._telemetria(completa=completa, corta=mov))
         elif self.cliente is not None and ahora - self.ultima_tel >= 0.1:
             self.ultima_tel = ahora
             try:

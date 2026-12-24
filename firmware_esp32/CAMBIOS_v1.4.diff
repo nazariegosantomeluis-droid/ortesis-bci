@@ -1,0 +1,76 @@
+diff --git a/firmware_esp32/main.py b/firmware_esp32/main.py
+index 5998719..55fba3e 100644
+--- a/firmware_esp32/main.py
++++ b/firmware_esp32/main.py
+@@ -21,7 +21,8 @@ PROTECCIONES
+   {"cmd": "calibrar", "servo": "dedos", "abierta": 20, "cerrada": 150}    → se guarda en calibracion.json
+ ACK (ESP32 → laptop), en cuanto aplica una orden con seq nuevo:
+   {"ack": 12, "t_ms": 532118}      t_ms = reloj de la ESP32 en el momento de aplicarla (para alinear el ErrP)
+-TELEMETRÍA (ESP32 → laptop): cada 100 ms por Wi-Fi y cada 200 ms por USB
++TELEMETRÍA (ESP32 → laptop): cada 100 ms por Wi-Fi y cada 200 ms por USB (cada 40 ms por USB mientras un servo
++  se mueve, en una línea corta: seq, cierre, pulgar, paro, bloqueo y t_ms; desde la 1.4)
+   {"seq": 12, "cierre": 0.33, "pulgar": 0.2, "i_ma": 410, "fuerza": 0.12, "paro": false, "bloqueo": false,
+    "vigilancia": false, "ang": {"dedos": [20, 150], "pulgar": [30, 120]}, "msg": "", "ver": "1.3", "t_ms": 532200}
+   Por USB, "ang" y "ver" van una vez por segundo para que las líneas sean cortas.
+@@ -43,7 +44,7 @@ except AttributeError:          # CPython: permite probar este mismo archivo en
+     ticks_diff = lambda a, b: a - b
+     dormir_ms = lambda ms: time.sleep(ms / 1000)
+ 
+-VERSION = '1.3'
++VERSION = '1.4'
+ PLACA = 'DEVKIT_V1'             # ESP32 DevKit V1 de 30 pines; con la ESP32-C3 SuperMini usen 'C3_SUPERMINI'
+ PINES = {
+     'DEVKIT_V1': {'pin_servo': {'dedos': 18, 'pulgar': 19}, 'pin_led': 23, 'pin_vib': (25, 26),
+@@ -62,6 +63,8 @@ CFG = {
+     'vel_max': 90.0,            # grados por segundo en operación
+     'vel_relajar': 30.0,        # grados por segundo al abrir por vigilancia
+     'vigilancia_ms': 500,
++    'tel_usb_ms': 200,          # telemetría por USB en reposo...
++    'tel_usb_mov_ms': 40,       # ...y mientras un servo se mueve: el inicio de un paso chico se ve a tiempo (1.4)
+     'shunt_ohm': 0.1, 'i_bloqueo_ma': 1800, 'bloqueo_ms': 300, 'retroceso': 0.10, 'bloqueo_dura_ms': 2000,
+     'paro_uv': 1_000_000,       # divisor 10k/10k tras el paro: menos de 1 V = paro oprimido
+ }
+@@ -247,8 +250,15 @@ def pintar_nervio(led, n, ahora):
+     led.write()
+ 
+ 
+-def telemetria(ahora, completa=True):
++def moviendose():
++    return any(abs(min(s.meta, s.limite) - s.frac) > 1e-4 for s in SERVOS.values())
++
++
++def telemetria(ahora, completa=True, corta=False):
+     tel = {'seq': ESTADO['seq'], 'cierre': round(SERVOS['dedos'].frac, 3), 'pulgar': round(SERVOS['pulgar'].frac, 3)}
++    if corta:                                                    # en movimiento por USB: lo justo, sin texto largo
++        tel.update(paro=ESTADO['paro'], bloqueo=ESTADO['bloqueo'], t_ms=ticks_ms())
++        return json.dumps(tel)
+     for k in ('i_ma', 'fuerza', 'paro', 'bloqueo', 'vigilancia'):
+         tel[k] = ESTADO[k]
+     if completa:
+@@ -300,7 +310,7 @@ def ejecutar(ciclos=None, periodo_ms=None):
+         ip = '192.168.4.1'
+     print('Adaptrode', VERSION, '·', PLACA, '· red', CFG['ssid'], '· IP', ip, '· canal', CFG['canal'],
+           '· USB', 'sí' if serie else 'no')
+-    ultimo_cmd, ultimo_tel, ultimo_tel_usb, n_usb = ahora - 10_000, ahora, ahora, 0
++    ultimo_cmd, ultimo_tel, ultimo_tel_usb, ultimo_completa = ahora - 10_000, ahora, ahora, ahora - 10_000
+     t_sobre, cliente, n = None, None, 0
+     try:
+         while not DETENER and (ciclos is None or n < ciclos):
+@@ -362,9 +372,14 @@ def ejecutar(ciclos=None, periodo_ms=None):
+                         sock.sendto(telemetria(ahora).encode(), cliente)
+                     except OSError:
+                         pass
+-                if serie is not None and ticks_diff(ESTADO['usb_hasta'], ahora) > 0 and ticks_diff(ahora, ultimo_tel_usb) >= 200:
+-                    ultimo_tel_usb, n_usb = ahora, n_usb + 1
+-                    serie.escribir(telemetria(ahora, completa=(n_usb % 5 == 1)))
++                mov = moviendose()
++                if serie is not None and ticks_diff(ESTADO['usb_hasta'], ahora) > 0 and ticks_diff(ahora, ultimo_tel_usb) >= \
++                        (CFG['tel_usb_mov_ms'] if mov else CFG['tel_usb_ms']):
++                    ultimo_tel_usb = ahora
++                    completa = not mov and ticks_diff(ahora, ultimo_completa) >= 1000     # 'ang' y 'ver': una vez por segundo
++                    if completa:
++                        ultimo_completa = ahora
++                    serie.escribir(telemetria(ahora, completa=completa, corta=mov))
+             except Exception as e:                           # un error raro no debe dejar la mano trabada
+                 print('error en el ciclo:', repr(e))
+             dormir_ms(max(0, periodo_ms - ticks_diff(ticks_ms(), ahora)))
