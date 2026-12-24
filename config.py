@@ -215,6 +215,8 @@ GANANCIA_PASO = 0.30            # paso = ganancia * |2 p' - 1|, entre PASO_VISIB
 CENTRAR_ENSAYO = True           # cada ensayo empieza con la ortesis en el punto medio
 PUNTO_MEDIO = 0.5
 CENTRADO_DURACION_MS = 400      # termina antes de la ventana de MI del primer paso (cue + 1 s)
+# OJO: el firmware 1.3 (OrtesisUSB/OrtesisUDP) ignora la duracion y limita a 90 grados/s: centrar desde un
+# extremo (65 grados del servo de dedos) tarda ~720 ms, aun dentro de los 2 s de ESPERA_PRIMER_PASO_S
 # Un paso que no mueve la ortesis de forma visible (ya estaba en el tope, o le faltaba menos de
 # PASO_VISIBLE) no tiene nada que ver: no hay ErrP que leer. Con True, ese paso cuenta como
 # decision en el analisis, pero el agente no aprende de el y no cuenta como deteccion fallida
@@ -290,7 +292,9 @@ CONTROL_REPOSO = 'control_reposo'       # marcador del inicio del control
 # JSON del firmware 1.3 (hardware.OrtesisUSB, --ortesis-usb PUERTO), que es el que corre en la placa real.
 PUERTO_ORTESIS = 'COM4'
 BAUDIOS        = 115200
-DURACION_PASO_MS = 250
+DURACION_PASO_MS = 250          # la usan el protocolo viejo M/A/T, OrtesisSimulada y la mano virtual. El
+# firmware 1.3 la ignora y mueve a 90 grados/s: un paso de 0.30 (39 grados) tarda ~430 ms y uno de 0.08, ~120 ms.
+# La epoca del ErrP se ancla al INICIO del movimiento, asi que la duracion no la mueve.
 # inicio real del movimiento (telemetria T del ESP32): el angulo se aleja del previo mas que esto
 UMBRAL_INICIO_ANGULO = 5          # en unidades del firmware (0-1000)
 # movimiento de cabeza (giroscopio del Unicorn): por encima de esto, la epoca o la ventana es
