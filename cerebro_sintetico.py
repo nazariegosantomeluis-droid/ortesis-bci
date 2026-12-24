@@ -336,11 +336,13 @@ class Salida:
 
     def abrir(self):
         if self.formato == 'puente':
-            self.eeg = StreamOutlet(config.crear_info('EEG'), chunk_size=10)
-            self.imu = StreamOutlet(config.crear_info('IMU'), chunk_size=10)
+            self.eeg = StreamOutlet(config.crear_info('EEG', origen=config.ORIGEN_GEMELO), chunk_size=10)
+            self.imu = StreamOutlet(config.crear_info('IMU', origen=config.ORIGEN_GEMELO), chunk_size=10)
         else:                                    # igual que UnicornLSL: tipo 'Data', sin etiquetas
             f = config.FUENTES_EEG['unicornlsl']
-            self.datos = StreamOutlet(StreamInfo(self.serie, f['tipo'], f['canales'], FS, 'float32', self.serie))
+            info = StreamInfo(self.serie, f['tipo'], f['canales'], FS, 'float32', self.serie)
+            info.desc().append_child_value(config.ORIGEN_LSL, config.ORIGEN_GEMELO)   # la app real no lo pone
+            self.datos = StreamOutlet(info)
 
     def cerrar(self):
         self.eeg = self.imu = self.datos = None

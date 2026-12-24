@@ -434,6 +434,14 @@ class BackendSim:
         pass
 
 
+def falta_estimulo_visible(ortesis_simulada, mano_virtual, origen, permitir=False):
+    """True si la calibracion de ErrP correria sin nada que el piloto VEA moverse: ortesis simulada, sin
+    --mano-virtual y con una persona en el casco (el flujo no es del gemelo). Sin movimiento visible no hay
+    error que notar ni ErrP: asi se perdio la calibracion de P001 (docs/diagnostico_errp_p001.md, H0).
+    `permitir` (--permitir-sin-estimulo) lo deja pasar a proposito (p. ej. el puente con la placa sintetica)."""
+    return bool(ortesis_simulada and not mano_virtual and origen != config.ORIGEN_GEMELO and not permitir)
+
+
 def crear_ortesis(hw, a):
     """La ortesis del backend real: simulada, por Wi-Fi (--ortesis-udp), por USB con el firmware 1.3
     (--ortesis-usb, JSON) o por USB con el protocolo viejo de texto (--puerto). Las JSON se crean con el reloj de
@@ -723,6 +731,14 @@ class BackendReal:
                   f"falsos positivos {r['fp']} de {r['neg']}, AUC {r['auc']:.2f})")
 
     def preparar(self, orq):
+        if not self.a.saltar_calibracion and falta_estimulo_visible(
+                getattr(self.a, 'ortesis_sim', False), getattr(self.a, 'mano_virtual', False),
+                getattr(getattr(self, 'eeg', None), 'origen', ''), getattr(self.a, 'permitir_sin_estimulo', False)):
+            aviso('  La calibracion de ErrP no tendria movimiento visible: ortesis simulada, sin --mano-virtual y '
+                  'el EEG no es del gemelo. Se detiene ANTES de calibrar (no se pierde tiempo del piloto).')
+            registrar_no_go(orq.salidas, 3, 'sin movimiento visible para el ErrP (ortesis simulada sin --mano-virtual)',
+                            {'sin_estimulo': True})
+            return None
         if not self.revisar(orq):
             return None
         if getattr(self.a, 'desde_sesion', None):    # memoria de una sesion previa del mismo piloto
@@ -1679,6 +1695,9 @@ def argumentos(argv=None):
     ap.add_argument('--mano-virtual', dest='mano_virtual', action='store_true',
                     help='publica en Estado cada orden a la ortesis para mano_virtual.py (mano a pantalla completa; sirve '
                          'de ortesis visible para calibrar el ErrP con --ortesis-sim)')
+    ap.add_argument('--permitir-sin-estimulo', dest='permitir_sin_estimulo', action='store_true',
+                    help='deja calibrar el ErrP con --ortesis-sim, sin --mano-virtual y con un EEG que no es del gemelo '
+                         '(por defecto se detiene: sin movimiento visible no hay ErrP)')
     ap.add_argument('--cue-audio', dest='cue_audio', action='store_true',
                     help='cada senal de CERRAR/RELAJA tambien suena: dos tonos, sube = CERRAR, baja = RELAJA (solo con el casco)')
     ap.add_argument('--cue-sin-visual', dest='cue_sin_visual', action='store_true',

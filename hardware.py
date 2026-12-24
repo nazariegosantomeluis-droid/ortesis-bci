@@ -140,6 +140,15 @@ def cortar_epoca(x, t, t0, fs, antes=-config.EPOCA_ERRP[0], despues=config.EPOCA
     return e - e[:, :int(antes * fs)].mean(axis=1, keepdims=True)
 
 
+def origen_del_flujo(inlet, timeout=2.0):
+    """Quien publica el flujo segun su descripcion LSL (config.ORIGEN_LSL): config.ORIGEN_GEMELO para el
+    gemelo; '' para el casco (puente_lsl.py o la app UnicornLSL no lo ponen) o si no se puede leer."""
+    try:
+        return inlet.info(timeout).desc().child_value(config.ORIGEN_LSL) or ''
+    except Exception:
+        return ''
+
+
 class EntradaEEG:
     """Lee el EEG (y la IMU) de LSL en un hilo y guarda los ultimos segundos.
 
@@ -170,6 +179,7 @@ class EntradaEEG:
     """
 
     def __init__(self, segundos=30.0, timeout=10.0, nombre=None, fuente='puente', tipo=None):
+        self.origen = ''                          # config.ORIGEN_GEMELO si el flujo lo publica el gemelo
         self.fuente = dict(config.FUENTES_EEG[fuente], id=fuente)
         self.nombre = nombre or self.fuente['nombre']
         self.tipo = tipo or self.fuente['tipo']
@@ -225,7 +235,9 @@ class EntradaEEG:
         if self.fuente['contador'] is not None:   # hora por contador: reloj nuevo para la instancia nueva
             self._reloj = RelojContador(self.fs)
         self._imu_inlet = self._abrir_imu()
-        return self._abrir(elegido)
+        inlet = self._abrir(elegido)
+        self.origen = origen_del_flujo(inlet)
+        return inlet
 
     def _abrir(self, info):
         from pylsl import StreamInlet, proc_clocksync

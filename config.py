@@ -88,13 +88,21 @@ FUENTES_EEG = {
     'unicornlsl': {'nombre': None, 'tipo': 'Data', 'canales': 17, 'eeg': list(range(8)),
                    'imu': list(range(8, 14)), 'bateria': 14, 'contador': 15, 'validez': 16},
 }
+# Quien publica el EEG, en la descripcion del flujo LSL (clave ORIGEN_LSL). El gemelo se marca con
+# ORIGEN_GEMELO en sus dos formatos; el casco (puente_lsl.py, app UnicornLSL) no lleva marca. Sirve para
+# saber si hay una PERSONA mirando: sin persona no hace falta movimiento visible para el ErrP.
+ORIGEN_LSL = 'origen'
+ORIGEN_GEMELO = 'gemelo'
 
 
-def crear_info(nombre):
-    """StreamInfo del contrato (pylsl se importa aqui para que config no lo exija)."""
+def crear_info(nombre, origen=None):
+    """StreamInfo del contrato (pylsl se importa aqui para que config no lo exija). `origen`: quien lo
+    publica, en la descripcion (ORIGEN_LSL); el gemelo pone ORIGEN_GEMELO y el casco nada."""
     from pylsl import StreamInfo
     tipo, n, fs, fmt, sid, _ = FLUJOS[nombre]
     info = StreamInfo(nombre, tipo, n, fs, fmt, sid)
+    if origen:
+        info.desc().append_child_value(ORIGEN_LSL, origen)
     etiquetas = {'EEG': [(c, 'microvolts') for c in CANALES_EEG],
                  'IMU': [(c, 'g' if c.startswith('acc') else 'deg/s') for c in CANALES_IMU]}
     if nombre in etiquetas:

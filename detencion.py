@@ -11,7 +11,7 @@ si uno cambia, el otro tambien. Sin Qt ni hardware, para probarlo:
   html(ev)                            lo que pone el tablero (escapado: el motivo viene de texto libre)
 
 `datos` son los numeros que decidieron el NO GO, no texto: CP1 {senal_ok, canales_malos, sin_muestras, latencia_ok},
-CP2 {ba, sin_ensayos}, CP3 {ba, espec, sin_epocas}. Con --forzar un NO GO no detiene la sesion y nada de esto se
+CP2 {ba, sin_ensayos}, CP3 {ba, espec, sin_epocas, sin_estimulo}. Con --forzar un NO GO no detiene la sesion y nada de esto se
 publica; "no quedo ningun ensayo (o epoca) valido" si la detiene aun con --forzar, porque no hay modelo con que seguir.
 El CP4 solo informa, nunca detiene.
 """
@@ -62,6 +62,12 @@ def pasos(n, datos=None, puerto=None, simulada=False, bandera='--puerto'):
                 'Sin tiempo ni otro piloto: el mismo comando con --forzar sigue con el decoder que haya. La ortesis se '
                 'equivocara mas; el agente lo corrige solo si el CP3 sale bien.']
     if n == 3:
+        if d.get('sin_estimulo'):
+            return ['El piloto no veria moverse nada: la ortesis es la simulada y no hay mano virtual. Sin movimiento '
+                    'visible no hay ErrP (asi se perdio la calibracion de P001).',
+                    'Conecta la ortesis real ("--ortesis-usb COMx") o agrega --mano-virtual y abre '
+                    '"python mano_virtual.py --pantalla N" frente al piloto; vuelve a lanzar el orquestador.',
+                    'Con el gemelo no hace falta: su flujo se reconoce solo.']
         if d.get('sin_epocas'):
             return ['No quedo ninguna epoca valida para el detector de ErrP (la consola dice por que).',
                     'Repite solo la calibracion de ErrP: el mismo comando con --solo-errp, con el piloto mirando la ortesis.']

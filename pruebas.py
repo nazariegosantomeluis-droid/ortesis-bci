@@ -5235,6 +5235,52 @@ def cp1_red_robusto():
 
 
 @prueba
+def sin_estimulo_visible():
+    """La calibracion de ErrP no corre si el piloto no veria moverse nada (lo que le paso a P001): ortesis
+    simulada, sin --mano-virtual y un EEG que no es del gemelo. El gemelo se reconoce por la descripcion de su
+    flujo LSL (config.ORIGEN_LSL), el casco no la lleva. Se detiene ANTES del CP1 y el aviso dice CP3."""
+    import types
+    import orquestador
+    import hardware as hw
+    import detencion as dt
+    from pylsl import StreamInfo, StreamOutlet
+    f = orquestador.falta_estimulo_visible
+    g = config.ORIGEN_GEMELO
+    assert f(True, False, '') and f(True, False, 'otro')                     # persona, nada visible: se detiene
+    assert not f(True, True, '') and not f(False, False, '')                  # mano virtual u ortesis real: pasa
+    assert not f(True, False, g) and not f(True, False, '', permitir=True)    # gemelo, o a proposito
+    assert config.crear_info('EEG', origen=g).desc().child_value(config.ORIGEN_LSL) == g
+    assert config.crear_info('EEG').desc().child_value(config.ORIGEN_LSL) == ''
+    roto = types.SimpleNamespace(info=lambda timeout: (_ for _ in ()).throw(RuntimeError('perdido')))
+    assert hw.origen_del_flujo(roto) == ''
+    # un flujo LSL de verdad (otro nombre, para no chocar con nada): EntradaEEG lee su origen
+    info = StreamInfo('EEG_prueba_origen', 'EEG', 8, 250, 'float32', 'prueba_origen')
+    info.desc().append_child_value(config.ORIGEN_LSL, g)
+    salida = StreamOutlet(info)
+    e = hw.EntradaEEG(nombre='EEG_prueba_origen', timeout=5.0)
+    try:
+        assert e.origen == g, e.origen
+    finally:
+        e.cerrar()
+        del salida
+    # el backend real se detiene antes del CP1, con el motivo para el aviso del tablero
+    b = object.__new__(orquestador.BackendReal)
+    b.hw = hw
+    b.a = types.SimpleNamespace(saltar_calibracion=False, ortesis_sim=True, mano_virtual=False, permitir_sin_estimulo=False)
+    b.revisar = lambda orq: (_ for _ in ()).throw(AssertionError('llego al CP1'))
+    orq = types.SimpleNamespace(salidas=types.SimpleNamespace(no_go=None))
+    b.eeg = types.SimpleNamespace(origen='')
+    assert b.preparar(orq) is None and orq.salidas.no_go['n'] == 3 and orq.salidas.no_go['datos'] == {'sin_estimulo': True}
+    b.eeg.origen, b.revisar = g, (lambda orq: False)                          # con el gemelo sigue hasta el CP1
+    orq.salidas.no_go = None
+    assert b.preparar(orq) is None and orq.salidas.no_go is None
+    texto = ' '.join(dt.pasos(3, {'sin_estimulo': True}))
+    assert '--mano-virtual' in texto and '--ortesis-usb' in texto and 'gemelo' in texto
+    assert '--permitir-sin-estimulo' in open('docs/DOMINGO.md', encoding='utf-8').read()
+    return 'persona + simulada + sin mano: NO GO antes del CP1 (CP3, sin_estimulo); gemelo, mano virtual u ortesis real: pasa'
+
+
+@prueba
 def detencion_texto():
     """detencion.py: que dice la parada de cada CP (el arbol de docs/DOMINGO.md, seccion 5), con los numeros que decidieron el NO GO."""
     import json
@@ -5441,6 +5487,8 @@ def detencion_orquestador():
     import hardware
 
     class EEGFalso:
+        origen = config.ORIGEN_GEMELO                                     # como el gemelo: no lo frena sin_estimulo
+
         def __init__(self, filas):
             self.filas = filas
 
@@ -5842,7 +5890,7 @@ RAPIDAS = ['contrato', 'vigilante', 'semaforo_piloto', 'retroceso', 'agente_basi
            'paso_sin_movimiento',
            'iic_estimador', 'gemelo_embodiment',
            'orquestador_ajenos', 'cuestionario', 'deriva_reloj', 'plan_caos', 'caos_sim',
-           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
+           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
            'detector_umbral_anidado', 'decoder_preentrenado', 'intervalo_por_ensayos', 'senal_valida', 'ortesis_sin_ack',
            'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
            'estado_sistema', 'memoria_sesiones',

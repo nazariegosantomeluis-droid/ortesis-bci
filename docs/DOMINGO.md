@@ -195,6 +195,7 @@ Es el riesgo principal: el Unicorn tiene 3 electrodos fronto-centrales. La curva
   En la corrida de referencia contra el gemelo pasó justo esto: BA 0.85 con especificidad 0.87 (NO GO), y con ese detector el agente se recuperó en 50 s.
 - **BA por debajo de 0.65.** El detector no informa. Repite la calibración de ErrP una vez; si no mejora, ve al plan B.
 - **BA ≥ 0.75 pero especificidad < 0.85.** Demasiadas falsas alarmas: repite con `--solo-errp`.
+- **Sin movimiento visible (antes de calibrar).** Con `--ortesis-sim`, sin `--mano-virtual` y un EEG que no es del gemelo, el orquestador se detiene antes del CP1 y el aviso dice CP3: el piloto no vería moverse nada y no habría ErrP (lo que le pasó a P001). Conecta la órtesis real (`--ortesis-usb COMx`) o agrega `--mano-virtual` y abre `python mano_virtual.py --pantalla N` frente al piloto. Con el gemelo no hace falta. `--forzar` no lo salta; `--permitir-sin-estimulo` sí, solo a propósito.
 - **No quedó ninguna época válida.** Sin detector no hay con qué seguir: **`--forzar` tampoco lo salta**, y el aviso dice CP3. La consola dice por qué se descartaron; repite solo la calibración de ErrP con `--solo-errp`, con el piloto mirando la órtesis.
 
 ### CP4: recuperación en 120 s o menos
