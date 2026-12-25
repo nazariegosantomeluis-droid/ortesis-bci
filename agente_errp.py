@@ -64,7 +64,10 @@ class ConfigAgente:
     espec: float = config.ESPEC
     salida_detector: str = 'binaria'        # 'binaria' | 'calibrada'
     p_error_calibracion: float = 0.3        # tasa de errores en CAL_ERRP (para 'calibrada')
-    umbral_detector: float = 0.5            # p_errp > umbral = "detecto error" (para 'binaria')
+    # p_errp > umbral = "detecto error". Debe ser el umbral con que se miden sens y espec (el de
+    # Neyman-Pearson del detector; el orquestador lo pasa). Lo usan el LLR de 'binaria' y, con
+    # cualquier salida, el chequeo predictivo (issue #20: antes contaba con 0.5 fijo)
+    umbral_detector: float = 0.5
     # politica: paso informativo
     ganancia: float = config.GANANCIA_PASO
     paso_max: float = config.PASO_MAX
@@ -202,7 +205,7 @@ class AgenteErrP:
                 paso = c.eta_beta * fiab * g
             else:
                 s_, e_ = (c.sens, c.espec) if sens is None else (sens, espec)
-                info['cambio'] = self._detectar_cambio(dec, p_errp > 0.5, s_, e_)
+                info['cambio'] = self._detectar_cambio(dec, p_errp > c.umbral_detector, s_, e_)
                 self.var += c.ruido_proceso
                 h = dec.p_prima * (1 - dec.p_prima) * max((2 * q - 1) ** 2, c.info_min)
                 self.var = 1.0 / (1.0 / self.var + fiab * h)
@@ -225,13 +228,18 @@ class AgenteErrP:
                     sostenida (CUSUM), el agente esta seguro y equivocado:
                     el modelo fallo. Funciona aunque las metas no esten
                     balanceadas.
+        `detectado` debe contarse con el mismo umbral con que se midieron sens y espec
+        (cfg.umbral_detector); si no, la tasa esperada y la contada no son comparables.
+        Un detector sin informacion (sens + espec <= 1, como el sham 'nula') no mueve el
+        chequeo: sus detecciones no dicen nada de si el agente se equivoca.
         """
         c = self.cfg
         self._desde_cambio += 1
         self.sesgo += c.alfa_sesgo * ((dec.p_prima - 0.5) - self.sesgo)
-        err_pred = 1 - max(dec.p_prima, 1 - dec.p_prima)
-        det_pred = sens * err_pred + (1 - espec) * (1 - err_pred)
-        self.cusum_pred = max(0.0, self.cusum_pred + float(detectado) - det_pred - c.holgura_predictiva)
+        if sens + espec > 1:
+            err_pred = 1 - max(dec.p_prima, 1 - dec.p_prima)
+            det_pred = sens * err_pred + (1 - espec) * (1 - err_pred)
+            self.cusum_pred = max(0.0, self.cusum_pred + float(detectado) - det_pred - c.holgura_predictiva)
         if self._desde_cambio < c.refractario:
             return ''
         motivo = ''

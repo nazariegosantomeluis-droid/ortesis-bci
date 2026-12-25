@@ -108,6 +108,21 @@ assert cambios_usb and cambios_usb[-1] is True, cambios_usb
 machine.ADC.valores_uv[32] = machine.ADC.valores_uv[3] = 2_500_000; time.sleep(0.5)
 assert cambios_usb[-1] is False, cambios_usb
 print(f'9. USB · telemetría con hora local y paro avisado {cambios_usb}')
+llegadas, _rx = [], u._rx                              # 1.4: telemetría cada 40 ms mientras el servo se mueve
+def rx_espia():
+    linea = _rx()
+    if linea and linea.startswith(b'{') and b'"cierre"' in linea:
+        import json
+        llegadas.append((time.monotonic(), json.loads(linea)))
+    return linea
+u._rx = rx_espia
+time.sleep(0.5); llegadas.clear()
+t_orden = time.monotonic(); u.mover(cierre=0.95, p=0.5); time.sleep(0.6); quietas = len(llegadas)
+mov = [t for t, m in llegadas if 'vigilancia' not in m]          # las líneas cortas
+assert len(mov) >= 8, [round(t - t_orden, 3) for t, _ in llegadas]
+assert max(b - a for a, b in zip(mov, mov[1:])) < 0.08, mov
+assert all(k in u.telemetria() for k in ('i_ma', 'fuerza', 'vigilancia', 'paro')), u.telemetria()
+print(f'9b. USB · en movimiento llegan {len(mov)} líneas cortas en 0.6 s (cada ~40 ms); el cliente conserva i_ma, fuerza y vigilancia')
 u.mover(cierre=0.3, p=0.3); time.sleep(0.3); u.cerrar(); time.sleep(0.9)
 assert fw.ESTADO['vigilancia'], fw.ESTADO['vigilancia']
 print('10. USB · al cerrar el cliente, la vigilancia toma el control y abre la mano')

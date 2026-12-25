@@ -8,7 +8,8 @@ Uso
   python orquestador.py sim --falla_detector           prueba el congelamiento
   python orquestador.py sim --ciclo 0 --caos 1         caos estandar: cortes, ACK perdidos, canal despegado
   python orquestador.py real --ortesis-sim --forzar    casco (o placa sintetica) sin ESP32
-  python orquestador.py real --puerto COM4             todo real
+  python orquestador.py real --ortesis-usb COM5       todo real, ortesis con el firmware 1.3 por cable (JSON)
+  python orquestador.py real --puerto COM4             todo real, ortesis con el protocolo viejo de texto (M/A/T)
   python orquestador.py real --puerto COM4 --saltar-calibracion   usa modelos guardados
 
   python orquestador.py real --puerto COM4 --reanudar   continua la sesion tras un cierre inesperado
@@ -433,12 +434,24 @@ class BackendSim:
         pass
 
 
+def falta_estimulo_visible(ortesis_simulada, mano_virtual, origen, permitir=False):
+    """True si la calibracion de ErrP correria sin nada que el piloto VEA moverse: ortesis simulada, sin
+    --mano-virtual y con una persona en el casco (el flujo no es del gemelo). Sin movimiento visible no hay
+    error que notar ni ErrP: asi se perdio la calibracion de P001 (docs/diagnostico_errp_p001.md, H0).
+    `permitir` (--permitir-sin-estimulo) lo deja pasar a proposito (p. ej. el puente con la placa sintetica)."""
+    return bool(ortesis_simulada and not mano_virtual and origen != config.ORIGEN_GEMELO and not permitir)
+
+
 def crear_ortesis(hw, a):
-    """La ortesis del backend real: simulada, por Wi-Fi (--ortesis-udp) o por USB. La de Wi-Fi se crea con
-    el reloj de LSL (pylsl.local_clock), el mismo que estampa el EEG: time.monotonic no lo es, y en Windows
-    tiene ~15 ms de resolucion."""
+    """La ortesis del backend real: simulada, por Wi-Fi (--ortesis-udp), por USB con el firmware 1.3
+    (--ortesis-usb, JSON) o por USB con el protocolo viejo de texto (--puerto). Las JSON se crean con el reloj de
+    LSL (pylsl.local_clock), el mismo que estampa el EEG: time.monotonic no lo es, y en Windows tiene ~15 ms de
+    resolucion."""
     if a.ortesis_sim:
         return hw.OrtesisSimulada()
+    if getattr(a, 'ortesis_usb', None):
+        from pylsl import local_clock
+        return hw.OrtesisUSB(a.ortesis_usb, reloj=local_clock)
     if getattr(a, 'ortesis_udp', None):
         from pylsl import local_clock
         return hw.OrtesisUDP(a.ortesis_udp, getattr(a, 'udp_puerto', config.PUERTO_ORTESIS_UDP), reloj=local_clock)
@@ -718,6 +731,14 @@ class BackendReal:
                   f"falsos positivos {r['fp']} de {r['neg']}, AUC {r['auc']:.2f})")
 
     def preparar(self, orq):
+        if not self.a.saltar_calibracion and falta_estimulo_visible(
+                getattr(self.a, 'ortesis_sim', False), getattr(self.a, 'mano_virtual', False),
+                getattr(getattr(self, 'eeg', None), 'origen', ''), getattr(self.a, 'permitir_sin_estimulo', False)):
+            aviso('  La calibracion de ErrP no tendria movimiento visible: ortesis simulada, sin --mano-virtual y '
+                  'el EEG no es del gemelo. Se detiene ANTES de calibrar (no se pierde tiempo del piloto).')
+            registrar_no_go(orq.salidas, 3, 'sin movimiento visible para el ErrP (ortesis simulada sin --mano-virtual)',
+                            {'sin_estimulo': True})
+            return None
         if not self.revisar(orq):
             return None
         if getattr(self.a, 'desde_sesion', None):    # memoria de una sesion previa del mismo piloto
@@ -966,6 +987,7 @@ class Orquestador:
         self.preparacion = {k: (np.asarray(v, dtype=float).tolist() if k == 'w0' else v) for k, v in p.items()}
         cfg = ConfigAgente(modo=self.a.modo, sens=p['sens'], espec=p['espec'], eta_beta=self.a.eta,
                            salida_detector=p['salida'], p_error_calibracion=p['p_error_cal'],
+                           umbral_detector=p['umbral'],   # el mismo con que se cuentan sens/espec vivas
                            usar_sesgo=not self.a.sin_sesgo)
         self.agente = AgenteErrP(p['w0'], p['c0'], cfg)
         self.umbral_errp = p['umbral']
@@ -1003,7 +1025,7 @@ class Orquestador:
         """El detector co-adaptativo cambio de modelo: umbral, agente y ConfianzaDetector se
         actualizan juntos para seguir siendo coherentes con el modelo vigente."""
         sens, espec = float(np.clip(det.sens, 0.51, 0.99)), float(np.clip(det.espec, 0.51, 0.99))
-        self.umbral_errp = det.umbral
+        self.umbral_errp = self.agente.cfg.umbral_detector = det.umbral
         self.agente.cfg.sens, self.agente.cfg.espec = sens, espec
         self.agente.cfg.p_error_calibracion = det.p_error_cal
         self.confianza.rebase(sens, espec)
@@ -1631,6 +1653,9 @@ def argumentos(argv=None):
                     help='ortesis por Wi-Fi (firmware 1.2 de la ESP32): su IP (sin valor, la de fabrica '
                          f'{config.IP_ORTESIS_UDP}); en lugar de --puerto. Sin placa: python ortesis_udp_sim.py y --ortesis-udp 127.0.0.1')
     ap.add_argument('--udp-puerto', dest='udp_puerto', type=int, default=config.PUERTO_ORTESIS_UDP)
+    ap.add_argument('--ortesis-usb', dest='ortesis_usb', default=None, metavar='PUERTO',
+                    help='ortesis por cable USB con el firmware 1.3 de la ESP32 (JSON por lineas), p. ej. COM5; '
+                         'en lugar de --puerto, que es el protocolo viejo de texto M/A/T')
     ap.add_argument('--fuente', choices=sorted(config.FUENTES_EEG), default='puente',
                     help='de donde viene el EEG: puente (puente_lsl.py o el gemelo) o unicornlsl (la app de g.tec)')
     ap.add_argument('--eeg-nombre', dest='eeg_nombre', default=None,
@@ -1670,6 +1695,9 @@ def argumentos(argv=None):
     ap.add_argument('--mano-virtual', dest='mano_virtual', action='store_true',
                     help='publica en Estado cada orden a la ortesis para mano_virtual.py (mano a pantalla completa; sirve '
                          'de ortesis visible para calibrar el ErrP con --ortesis-sim)')
+    ap.add_argument('--permitir-sin-estimulo', dest='permitir_sin_estimulo', action='store_true',
+                    help='deja calibrar el ErrP con --ortesis-sim, sin --mano-virtual y con un EEG que no es del gemelo '
+                         '(por defecto se detiene: sin movimiento visible no hay ErrP)')
     ap.add_argument('--cue-audio', dest='cue_audio', action='store_true',
                     help='cada senal de CERRAR/RELAJA tambien suena: dos tonos, sube = CERRAR, baja = RELAJA (solo con el casco)')
     ap.add_argument('--cue-sin-visual', dest='cue_sin_visual', action='store_true',
@@ -1680,8 +1708,8 @@ def argumentos(argv=None):
     ap.add_argument('--p_error', type=float, default=0.3)
     ap.add_argument('--seg_revision', type=float, default=10.0)
     a = ap.parse_args(argv)
-    if a.ortesis_sim and a.ortesis_udp:
-        ap.error('--ortesis-sim y --ortesis-udp son excluyentes')
+    if sum(map(bool, (a.ortesis_sim, a.ortesis_udp, a.ortesis_usb))) > 1:
+        ap.error('--ortesis-sim, --ortesis-udp y --ortesis-usb son excluyentes')
     sim = a.backend == 'sim'
     a.pasos_estatico = a.pasos_estatico or (60 if sim else 30)
     a.pasos_adaptativo = a.pasos_adaptativo or (300 if sim else 120)
@@ -1700,11 +1728,37 @@ def anunciar_detencion(orq, a):
     if ng is None:
         n = config.DETENCION_CP_POR_ESTADO.get(orq.fsm.estado)
         ng = {'n': n, 'motivo': 'la sesion se detuvo antes del lazo; la consola dice por que', 'datos': {}}
-    usb = not (getattr(a, 'ortesis_sim', False) or getattr(a, 'ortesis_udp', None))
-    ev = detencion.evento(ng['n'], ng['motivo'], ng['datos'], getattr(a, 'puerto', None) if usb else None,
-                          simulada=bool(getattr(a, 'ortesis_sim', False)))
+    ev = _evento_detencion(ng['n'], ng['motivo'], ng['datos'], a)
     orq.salidas.estado(**ev)
     aviso('\n' + detencion.texto_consola(ev))
+    return ev
+
+
+def _evento_detencion(n, motivo, datos, a):
+    usb_json = getattr(a, 'ortesis_usb', None)
+    usb = not (getattr(a, 'ortesis_sim', False) or getattr(a, 'ortesis_udp', None))
+    return detencion.evento(n, motivo, datos, usb_json or (getattr(a, 'puerto', None) if usb else None),
+                            simulada=bool(getattr(a, 'ortesis_sim', False)), bandera='--ortesis-usb' if usb_json else '--puerto')
+
+
+def _publicar_estado_suelto(ev, espera_s=3.0):
+    """Publica un evento en un flujo Estado propio, para cuando el orquestador no llego a crear sus Salidas.
+    Espera a que el tablero se conecte al flujo nuevo (tarda) y deja un momento antes de cerrar."""
+    salida = StreamOutlet(config.crear_info('Estado'))
+    salida.wait_for_consumers(espera_s)
+    salida.push_sample([json.dumps(ev, default=float)])
+    time.sleep(0.5)
+
+
+def anunciar_sin_arrancar(a, n, motivo, datos, publicar=None):
+    """El NO GO llego antes de que existiera el Orquestador (no aparecio el flujo de EEG): lo mismo que
+    anunciar_detencion (consola y aviso grande en el tablero), con su propio flujo Estado."""
+    ev = _evento_detencion(n, motivo, datos, a)
+    aviso('\n' + detencion.texto_consola(ev))
+    try:
+        (publicar or _publicar_estado_suelto)(ev)
+    except Exception as e:                           # el aviso es una cortesia
+        aviso(f'  AVISO: no se pudo anunciar la detencion en el tablero ({type(e).__name__}: {e}).')
     return ev
 
 
@@ -1764,15 +1818,15 @@ def correr(orq, a):
 
 def argumentos_reanudados(inst, a):
     """Los argumentos de la sesion guardada. De la linea de comandos solo se toma lo que
-    puede cambiar tras un cierre inesperado: --ciclo, --puerto, --ortesis-sim y --ortesis-udp."""
+    puede cambiar tras un cierre inesperado: --ciclo, --puerto, --ortesis-sim, --ortesis-udp y --ortesis-usb."""
     if inst['args']['backend'] != a.backend:
         aviso(f"La sesion guardada es '{inst['args']['backend']}', no '{a.backend}'.")
         sys.exit(2)
     r = argparse.Namespace(**inst['args'])
     r.reanudar, r.saltar_calibracion = True, True
     r.puerto, r.ortesis_sim = a.puerto, a.ortesis_sim or r.ortesis_sim
-    r.ortesis_udp, r.udp_puerto = a.ortesis_udp, a.udp_puerto
-    if a.ortesis_udp:
+    r.ortesis_udp, r.udp_puerto, r.ortesis_usb = a.ortesis_udp, a.udp_puerto, a.ortesis_usb
+    if a.ortesis_udp or a.ortesis_usb:
         r.ortesis_sim = False
     if a.ciclo_cli is not None:
         r.ciclo = a.ciclo_cli
@@ -1785,7 +1839,17 @@ def main(argv=None):
     if a.reanudar:
         inst = cargar_instantanea()
         a = argumentos_reanudados(inst, a)
-    backend = BackendSim(a) if a.backend == 'sim' else BackendReal(a)
+    if a.backend == 'sim':
+        backend = BackendSim(a)
+    else:
+        import hardware as hw
+        try:
+            backend = BackendReal(a)
+        except hw.SinFlujoEEG as e:                   # antes salia un traceback sin aviso ni codigo 4
+            aviso(str(e))
+            anunciar_sin_arrancar(a, 1, 'no aparecio el flujo de EEG (casco, puente_lsl.py o gemelo sin lanzar)',
+                                  {'sin_muestras': True})
+            sys.exit(config.SALIDA_NO_GO)
     codigo = correr(Orquestador(backend, a, inst), a)
     if codigo:
         sys.exit(codigo)                              # un NO GO detuvo la sesion: quien la lanzo lo sabe

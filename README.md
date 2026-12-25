@@ -73,12 +73,13 @@ python pruebas.py                    # debe decir 81/81 pruebas pasaron
 | `caos.py` | `PlanCaos`: fallas reproducibles por semilla (ingeniería del caos aplicada al lazo). |
 | `detencion.py` | Qué dice el tablero cuando un NO GO detiene la sesión: el CP, el motivo y qué hacer (el árbol de `docs/DOMINGO.md`), sin Qt ni hardware. |
 | `repetir_sesion.py` | Plan B: repite en el tablero, y si se quiere en la órtesis, una sesión grabada (`resultados/sesion_..._estado.jsonl`). |
-| `ortesis_udp_sim.py` | Firmware 1.2 de la ESP32 simulado en la laptop (UDP): prueba `OrtesisUDP` y el orquestador sin la placa. |
-| `verificar_ortesis.py` | Mide con la telemetría del ESP32 cuánto tarda la órtesis en empezar a moverse tras el ACK. |
+| `ortesis_udp_sim.py` | Firmware de la ESP32 simulado en la laptop (UDP, o un cable USB en memoria para las pruebas): prueba `OrtesisUDP`, `OrtesisUSB` y el orquestador sin la placa. |
+| `verificar_ortesis.py` | Mide la latencia del ACK y, con la telemetría del ESP32, cuánto tarda la órtesis en empezar a moverse tras el ACK (`--ortesis-usb COMx` con el firmware 1.3, `--puerto` con el protocolo viejo). |
 | `ia.py` | Lo común a toda la IA: llave desde `.env`, lo que puede salir hacia la API (`sanear`), preguntas con herramientas, y el esquema, la validación y las reglas deterministas de las propuestas. Nada de esto corre dentro del lazo. |
 | `copiloto.py` | Copiloto clínico: preguntas sobre una sesión respondidas con herramientas sobre su CSV, e informe entre sesiones. |
 | `narrador.py` | Narrador para el jurado: proceso aparte que escucha `Estado` y publica una frase por evento relevante en el flujo `Narracion` (Claude, con plantillas de respaldo). |
 | `tablero.py` | Tablero en vivo de 5 paneles, con cuatro semáforos en la cabecera (EEG, órtesis, detector y piloto), el aviso AUTOMATICO de los movimientos ajenos y una línea con el IIC. Con `--flechas`, un sexto panel con la contribución de cada ErrP al cambio de `beta`. |
+| `app_web.py`, `web/` | App web local de **solo lectura**: la pantalla del operador (celular o pantalla grande: estado, semáforos, checkpoints, la órtesis en 3D, el aprendizaje, el resumen de la sesión y el aviso de NO GO) y la del piloto (tablet: solo la señal). Lee el flujo `Estado`; no manda nada a la órtesis. |
 | `ver_flujos.py` | Diagnóstico: qué flujos LSL hay en la red y qué publican. |
 | `memoria.py` | Memoria entre sesiones del mismo piloto: lo que deja una sesión (`--guardar-memoria`) para que la siguiente calibre más corto (`--desde-sesion`). |
 | `estado_sistema.py` | Revisión previa del sistema (casco, flujos LSL, procesos, ACK, laptop, disco, API y git) y la franja en vivo de `tablero.py --estado-sistema`; cada falla con su solución en una línea. |
@@ -460,7 +461,26 @@ Probado con la API simulada (`pruebas.py`, `narrador_jurado`) y, con plantillas,
 
 **Límites.**
 - El tablero solo ve el aviso si ya estaba abierto cuando el orquestador se detuvo (LSL no repite lo que ya pasó).
-- Si no se encuentra el flujo `EEG` (antes de llegar al CP1), **no hay aviso en el tablero**: el error («No encontre el flujo de EEG…», un `RuntimeError`) ocurre al crear `BackendReal`, antes de que existan los flujos de salida del orquestador, y el proceso termina con un traceback en su terminal. No se anuncia como NO GO ni sale con el código 4. Conocido y sin resolver.
+- Si no se encuentra el flujo `EEG` (antes de llegar al CP1): desde el 24 de diciembre se anuncia como **CP1 sin muestras** («revisa que el casco esté encendido… `python ver_flujos.py`») y el proceso sale con 4. Como en ese momento todavía no existen los flujos del orquestador, el aviso sale por un flujo `Estado` propio que espera hasta 3 s a que alguien se conecte (`anunciar_sin_arrancar`). Comprobado en Linux con otro proceso escuchando `Estado`; con el tablero de verdad y en Windows, no.
+- **Sin movimiento visible no se calibra el ErrP** (24 de diciembre). Con `--ortesis-sim`, sin `--mano-virtual` y un EEG que no es del gemelo, el piloto no vería moverse nada, y sin movimiento visible no hay error que notar ni ErrP: es lo que le pasó a P001 (`docs/diagnostico_errp_p001.md`, hipótesis H0). El orquestador se detiene **antes del CP1** (no se gasta tiempo del piloto) con un NO GO anunciado como CP3 que dice qué hacer: conectar la órtesis real (`--ortesis-usb COMx`) o agregar `--mano-virtual` y abrir `mano_virtual.py` frente al piloto. El gemelo marca sus flujos (`config.ORIGEN_LSL` en la descripción del flujo LSL) y no lo frena. `--forzar` no lo salta; `--permitir-sin-estimulo` sí, solo a propósito (por ejemplo, el puente con la placa sintética de BrainFlow). Prueba: `sin_estimulo_visible`.
+
+## App web de la sesión: operador en el celular, piloto en la tablet (`app_web.py`)
+
+Una página web local que dice **qué está pasando en la sesión y en la órtesis**, sin tocar nada. Es para la Expo: el operador se mueve con el celular mientras explica, el jurado ve la pantalla grande y el piloto ve una tablet limpia con la señal, sin la consola del orquestador (que con `--sham` delata el bloque al final).
+
+```bash
+python app_web.py                     # solo en esta laptop: http://127.0.0.1:8765 (operador) y /piloto
+python app_web.py --red               # también el celular y la tablet, en una red PROPIA (imprime las direcciones)
+python demo.py lanzar --plan gemelo --ortesis-sim --app-web red   # todo junto
+python repetir_sesion.py --ultima     # plan B: la app también anima una sesión grabada
+```
+
+- **Operador** (`/`): estado de la máquina, los cinco semáforos, CP1 a CP4 con su texto, **la órtesis en 3D** (antebrazo con el módulo, el nervio de luz de 7 LED que sigue a p′, un testigo rojo que destella con cada ErrP detectado, los cables dorsales y la mano que se cierra con el ángulo ordenado; se gira con el dedo), la gráfica de p′ por paso con la meta, los errores y la perturbación, `beta` ± su desviación, la fiabilidad del detector, el congelamiento y los cambios detectados, y un **resumen de la sesión**: duración, pasos, movimientos automáticos, aciertos recientes del agente contra la sombra (el mismo decoder sin la corrección del ErrP) y el IIC. Si un NO GO detiene la sesión, el aviso grande con qué hacer va arriba de todo.
+- **Piloto** (`/piloto`): solo CERRAR, RELAJA, `+` o AUTOMATICO, con el mismo color, tamaño y fuente para las dos palabras (la regla de `cue.py`), y la fase en una palabra (Calibrando, Sesión, Pausa). Ninguna cifra, ningún bloque, ninguna gráfica: la prueba `app_web` revisa que la vista del piloto no lleve nada de eso.
+- **Solo lectura, por diseño.** El servidor solo contesta `GET` (cualquier otro método recibe 405) y los datos van al navegador por Server-Sent Events, que tienen una sola dirección. Las decisiones siguen donde estaban: las propuestas del co-investigador se aprueban en el tablero o con `copiloto.py --decidir`, y la comparación del control causal se oculta detrás de un botón *Revelar bloques* como en el tablero. Sin dependencias nuevas (biblioteca estándar de Python) y sin internet: three.js r128 va dentro de `web/vendor/` con su licencia MIT.
+- **Lo que no es.** La mano 3D sigue el ángulo que el orquestador **ordena**, no una medida, y llega por la red con un retraso que nadie ha medido: **no sirve de estímulo para el ErrP** (para eso está `mano_virtual.py`, que ancla su inicio al ACK). Por la misma razón la tablet del piloto no la muestra: con la órtesis real serían dos movimientos distintos para una sola orden. Con `--red` cualquiera en esa red ve la sesión: usar una red propia, nunca la del campus.
+
+**Qué se probó y qué no.** La prueba `app_web` revisa el resumen con eventos a mano (aciertos sin excluidos, la regla de que el evento `mano` manda, el NO GO, el sham), que la vista del piloto no lleve cifras ni bloques, el servidor (páginas, JSON, SSE en ~50 ms, 405 a todo lo que no es GET, sin salir de `web/`) y el lector con un flujo `Estado` de verdad. Se corrió contra una sesión del simulador (`orquestador.py sim`) y se vio en Chromium a ancho de escritorio y de celular, en tema claro y oscuro, sin errores en la consola. **No se ha abierto en un celular ni en una tablet de verdad**, ni se ha medido el retraso por Wi-Fi.
 
 ## Mano virtual a pantalla completa (`mano_virtual.py`)
 
@@ -477,7 +497,7 @@ python mano_virtual.py --captura mano.png --cierre 0.6    # una imagen, sin vent
 ```
 
 - **De dónde saca el movimiento.** Con `--mano-virtual` el orquestador envuelve el `mover` de la órtesis y publica un evento `mano` en `Estado` por cada orden (pasos, centrado, pausa segura, movimientos ajenos): `angulo` (0 abierta, 1 cerrada), `ms`, `seq` e `inicio`. Sin ese evento la mano sigue el ángulo de los eventos `paso` y `ajeno`, así que también anima una sesión vieja con `repetir_sesion.py` (plan B). Los eventos `mano` quedan en el `_estado.jsonl`.
-- **Rápida y clara.** La animación dura lo que la orden (250 ms por paso) y arranca de golpe y frena al final (en 25 ms ya recorrió más del 15 %): el inicio, que es lo que ancla la época del ErrP, se ve de inmediato. Una barra de 0 a 100 % de cierre queda debajo.
+- **Rápida y clara.** La animación dura lo que la orden (250 ms por paso; la órtesis real con el firmware 1.3 ignora esa duración y va a 90 °/s, así que un paso de 0.30 le toma ~430 ms: si el piloto ve la mano y la órtesis a la vez, la mano llega antes, y es una decisión pendiente) y arranca de golpe y frena al final (en 25 ms ya recorrió más del 15 %): el inicio, que es lo que ancla la época del ErrP, se ve de inmediato. Una barra de 0 a 100 % de cierre queda debajo.
 - **Cuándo empieza a verse.** Con la órtesis simulada la mano empieza en el ACK más la latencia mecánica simulada (30 a 150 ms), el mismo instante que el orquestador usa como ancla de la época. Con la órtesis real, en el ACK. Queda el retraso de leer el flujo y dibujar el cuadro (≈ 20 a 40 ms) y el de la pantalla: **no están medidos con un fotodiodo**.
 - **La misma señal neutra.** Arriba muestra la palabra CERRAR/RELAJA con el mismo color y tamaño que el tablero (ver la sección de la señal neutra), o `+` con `--cue-sin-visual`, y `AUTOMATICO` en un movimiento ajeno: el piloto necesita saber hacia dónde *debía* moverse para notar un error.
 - **Un solo costado de la verdad.** La mano muestra lo *ordenado*, no lo que hace la órtesis física: si la órtesis se traba, la mano no lo sabe.
@@ -758,16 +778,16 @@ python puente_lsl.py --placa unicorn --grabar resultados/sesion_unicorn.csv
 # LabRecorder: seleccionar todos los flujos y grabar XDF
 # terminal 2
 python tablero.py
-# terminal 3
-python orquestador.py real --puerto COM4
+# terminal 3: la órtesis con el firmware 1.3, por cable (COMx según el Administrador de dispositivos)
+python orquestador.py real --ortesis-usb COM5
 ```
 
-Con la app UnicornLSL como fuente de respaldo no se usa el puente: `python orquestador.py real --puerto COM4 --fuente unicornlsl` (agrega `--eeg-nombre <nombre>` si hay más de un flujo de tipo `Data`).
+`--puerto COM4` sigue existiendo, pero habla el protocolo viejo de texto (`M`/`A`/`T`): con la placa del firmware 1.3 da NO GO en el CP1 por ACK perdidos. Con la app UnicornLSL como fuente de respaldo no se usa el puente: `python orquestador.py real --ortesis-usb COM5 --fuente unicornlsl` (agrega `--eeg-nombre <nombre>` si hay más de un flujo de tipo `Data`).
 
 Con modelos ya calibrados: `--saltar-calibracion`. Sin ESP32: `--ortesis-sim`. Para que el detector no cambie durante el lazo: `--sin-coadaptativo`.
 Si el CP3 da NO GO, `--solo-errp` repite solo la calibración de ErrP con el decoder de MI ya calibrado. Al cargar modelos guardados, el orquestador dice hace cuánto se calibraron y avisa si tienen más de 6 horas (en `modelos/` pueden quedar los del gemelo o los de otro piloto).
 
-**Plan B.** Cada sesión deja, junto a su CSV, `resultados/sesion_..._estado.jsonl` con todo lo que publicó al tablero. `python repetir_sesion.py --ultima --velocidad 2 --puerto COM4` repite en el tablero la última sesión real que llegó al lazo (una que un NO GO detuvo en la calibración no cuenta), y la órtesis hace los mismos movimientos, sin casco ni calibración. Es una repetición y hay que decirlo. La alternativa es el gemelo en vivo (`cerebro_sintetico.py` en lugar del puente). Reproducir el EEG crudo (`puente_lsl.py --placa playback --archivo resultados/sesion_unicorn.csv`) sirve para mostrar la señal, pero no para el lazo: lo grabado no responde a las señales nuevas.
+**Plan B.** Cada sesión deja, junto a su CSV, `resultados/sesion_..._estado.jsonl` con todo lo que publicó al tablero. `python repetir_sesion.py --ultima --velocidad 2 --ortesis-usb COM5` repite en el tablero la última sesión real que llegó al lazo (una que un NO GO detuvo en la calibración no cuenta), y la órtesis hace los mismos movimientos, sin casco ni calibración. Es una repetición y hay que decirlo. La alternativa es el gemelo en vivo (`cerebro_sintetico.py` en lugar del puente). Reproducir el EEG crudo (`puente_lsl.py --placa playback --archivo resultados/sesion_unicorn.csv`) sirve para mostrar la señal, pero no para el lazo: lo grabado no responde a las señales nuevas.
 
 El puente imprime cada 30 s el registro de huecos de Bluetooth y la batería.
 
@@ -858,6 +878,10 @@ Al terminar la calibración de ErrP el orquestador dibuja `resultados/detector_e
 
 ## Protocolo del ESP32 (para P2)
 
+Hay dos protocolos por el cable USB. **El de la placa real es el JSON del firmware 1.3** (`--ortesis-usb COMx`, abajo); el de texto `M`/`A`/`T` (`--puerto COMx`, `hardware.OrtesisSerial`) es el del primer diseño y se conserva, pero el firmware 1.3 no lo entiende: con él, el CP1 da NO GO por ACK perdidos aunque el puerto abra bien.
+
+### Protocolo viejo de texto: `--puerto`
+
 ```
 PC -> ESP32   M,<seq>,<angulo 0-1000>,<duracion_ms>\n     0 = abierta, 1000 = cerrada
 ESP32 -> PC   A,<seq>,<t_us>\n     ACK al aplicar el primer pulso (marca el inicio del ErrP)
@@ -865,7 +889,26 @@ ESP32 -> PC   T,<t_us>,<angulo>,<fsr>\n     telemetría a 50 Hz
 ```
 USB serial a 115200 baudios. El orquestador espera el ACK máximo 300 ms por paso y mide la latencia de cada uno. Si el ACK no llega, el paso queda excluido y el lazo sigue; con tres seguidos entra en `PAUSA_SEGURA`. El ESP32 solo debe devolver el `seq` que recibió: tras reiniciarse no necesita recordar nada.
 
-### Por Wi-Fi: `--ortesis-udp` (firmware 1.2 de la ESP32)
+### Por cable USB con el firmware 1.3: `--ortesis-usb COMx`
+
+```bash
+python firmware_esp32/probar_esp32.py --puertos          # cuál COM es la ESP32 (CP210x o CH340)
+python verificar_ortesis.py --ortesis-usb COM5           # latencia del ACK y del inicio del movimiento
+python orquestador.py real --ortesis-usb COM5            # la sesión
+python demo.py lanzar --ortesis-usb COM5                 # o con demo.py (también preflight y planb)
+```
+
+El mismo JSON que por Wi-Fi (abajo), **una línea por mensaje** a 115200 baudios (`config.py`, sección *Ortesis por Wi-Fi*, con las diferencias del cable). `hardware.OrtesisUSB` comparte con `OrtesisUDP` toda la lógica (`_OrtesisJSON`: latido, `seq` de latidos aparte, reloj de LSL, `set_p`, `errp`, paro y bloqueo); solo cambia el transporte. Lo propio del cable:
+
+- **Abre el puerto con DTR y RTS en False**, para que abrirlo no reinicie la ESP32 (en la mayoría de las placas esas líneas van al circuito de auto-reset).
+- **Por el mismo cable el firmware imprime texto** (el saludo `Adaptrode 1.3 ...`, `cal_ok ...`, `error en el ciclo: ...`): toda línea que no es un objeto JSON se ignora, sin tumbar el hilo lector.
+- **Telemetría a 5 Hz en reposo y a 25 Hz mientras el servo se mueve (firmware 1.4), y solo mientras llegan órdenes** por USB (el latido de 100 ms la mantiene); `ang` llega una vez por segundo y se recuerda. El inicio del movimiento se extrapola con la velocidad del servo: es exacto mientras la primera muestra que ve moverse el servo lo encuentre aún en la rampa. Con el 1.3 (siempre 5 Hz) un paso de menos de ~0.14 del recorrido podía salir **tarde, hasta 200 ms menos lo que duró el movimiento**; con el firmware simulado, en pasos de 0.04, el error medio baja de 40 a 19 ms y el máximo de 105 a 40 ms (`pruebas.py`, `telemetria_usb_en_movimiento`; **sin medir con la placa**). Por Wi-Fi el tope es 100 ms. `inicio_movimiento` espera hasta 0.6 s la muestra (no atrasa el lazo: la época espera EEG hasta 0.8 s tras el ACK). Como por Wi-Fi, la telemetría es la posición **ordenada**, no la medida.
+- **Si el puerto se cae** (cable suelto, ESP32 reiniciada): `puerto_ok = False`, `mover()` devuelve «sin ACK» de inmediato y un hilo lo reabre con retroceso, sin reiniciar `seq` (como `OrtesisSerial`).
+- **Un candado** para escribir: el latido y `mover()` escriben desde hilos distintos y las líneas no pueden mezclarse.
+- **El nervio de luz y el destello de ErrP** funcionan igual que por Wi-Fi.
+- Prueba `ortesis_usb`: contra `ortesis_udp_sim.FirmwareSimulado(usb=True)`, con un puerto serie en memoria (sin pty, corre en Windows). Prueba `banderas_ortesis_usb`: el orquestador y `demo.py`. **Nada de esto se probó con la placa real.**
+
+### Por Wi-Fi: `--ortesis-udp` (firmware 1.2 o 1.3 de la ESP32)
 
 ```bash
 python orquestador.py real --ortesis-udp                 # la ESP32 en su red «Adaptrode» (192.168.4.1:8888), en lugar de --puerto
@@ -880,10 +923,10 @@ python orquestador.py real --ortesis-udp 127.0.0.1       #   y el orquestador co
 - **Latido.** La ESP32 abre la mano si pasan 0.5 s sin órdenes y el orquestador solo mueve cada ~2 s: un hilo reenvía el estado cada 100 ms. Los latidos numeran aparte (desde 10⁹) para que el `seq` de los pasos siga de uno en uno; sus ACK alimentan el reloj.
 - **Sin ACK** en 0.3 s (como por USB): `(seq, None, nan)`, el paso queda excluido y el lazo sigue.
 - **Telemetría a 10 Hz** (por USB, 50 Hz). El inicio real del movimiento se extrapola con la velocidad del servo (90 °/s, `config.UDP_VEL_MAX_GRADOS_S`): la interpolación lineal de la telemetría lenta lo adelantaba 30–60 ms. En el firmware simulado el error queda en ~−15 ± 10 ms. **La telemetría del firmware 1.2 es la posición ordenada (`frac`), no la medida:** el retraso físico del servo no se ve.
-- **El cerebro enseñando, en la mano.** En cada paso el orquestador manda `p = p'` del agente (`set_p()`, viaja con la orden y en los latidos) y el nervio de luz sube con ella; cuando el detector marca un ErrP (`p_errp` sobre el umbral) en una época **sin artefacto**, manda `errp()` y la órtesis destella en rojo. Una época con artefacto no cuenta como ErrP para el agente y tampoco destella. UDP pierde datagramas (el Wi-Fi del evento), así que `errp` viaja también en los 3 latidos siguientes (`config.UDP_ERRP_LATIDOS`): con la mitad de los datagramas perdidos en el firmware simulado llegan 12 de 12 ErrP contra 6 de 12 con un solo datagrama (prueba `destello_errp_con_perdidas`). Costo: el firmware reinicia su destello de 300 ms con cada mensaje, así que dura hasta ~0.6 s en lugar de 0.3 s. Por USB y con la órtesis simulada no pasa nada (no la tienen). Prueba `ortesis_udp_nervio`. En una sesión `--sham` el nervio y el destello son iguales en los dos bloques (`p'` y la detección reales), así que no delatan cuál es cuál.
+- **El cerebro enseñando, en la mano.** En cada paso el orquestador manda `p = p'` del agente (`set_p()`, viaja con la orden y en los latidos) y el nervio de luz sube con ella; cuando el detector marca un ErrP (`p_errp` sobre el umbral) en una época **sin artefacto**, manda `errp()` y la órtesis destella en rojo. Una época con artefacto no cuenta como ErrP para el agente y tampoco destella. UDP pierde datagramas (el Wi-Fi del evento), así que `errp` viaja también en los 3 latidos siguientes (`config.UDP_ERRP_LATIDOS`): con la mitad de los datagramas perdidos en el firmware simulado llegan 12 de 12 ErrP contra 6 de 12 con un solo datagrama (prueba `destello_errp_con_perdidas`). Costo: el firmware reinicia su destello de 300 ms con cada mensaje, así que dura hasta ~0.6 s en lugar de 0.3 s. Con el protocolo viejo (`--puerto`) y con la órtesis simulada no pasa nada (no la tienen); por cable con el firmware 1.3 (`--ortesis-usb`), sí. Prueba `ortesis_udp_nervio`. En una sesión `--sham` el nervio y el destello son iguales en los dos bloques (`p'` y la detección reales), así que no delatan cuál es cuál.
 - **Paro de emergencia y bloqueo.** El `Vigilante` pasa la órtesis a ROJO (`PAUSA_SEGURA`) con el paro oprimido y a AMARILLO con el bloqueo por corriente.
 - **El firmware limita la velocidad:** `dur_ms` se ignora, y un paso de 0.30 del rango tarda ~430 ms (90 °/s sobre 130 °), no los 250 ms del protocolo USB. Un solo grado de libertad: la fracción va a `cierre` y a `pulgar`. 
 - **`ortesis_udp_sim.py` no es el firmware:** modela ACK, relojes con otro origen y deriva, vigilancia, velocidad del servo, paro y bloqueo; no mide corriente ni fuerza. Cada cambio de meta empieza a moverse `latencia_mecanica_simulada(seq)` tras el ACK, para que el gemelo (`cerebro_sintetico.py`) siga alineado. **Sin probar con la ESP32 ni por Wi-Fi real.**
 - Con la red «Adaptrode» la laptop se queda sin internet (la IA cae a plantillas): usar un segundo adaptador.
 
-**Cierre completo.** Antes la órtesis casi nunca cerraba del todo: cada ensayo seguía desde donde quedó el anterior y los pasos eran de 0.20 como máximo. Ahora cada ensayo empieza en el punto medio (antes del cue llega `M,<seq>,500,400`, con el marcador `centrado`; no es un paso y no lleva época de ErrP, y también se hace al retomar un ensayo tras una pausa) y un paso mueve hasta 0.30 del rango en 250 ms. En el simulador (30 sujetos, `estudios/cierre_completo.py`) la órtesis termina cerrada del todo en el 68 % de los ensayos de cerrar (antes 27 %) y abierta del todo en el 75 % de los de relajar (antes 41 %), con el mismo error del agente. Para P2: el paso más rápido es ahora 0.30 del rango en 250 ms.
+**Cierre completo.** Antes la órtesis casi nunca cerraba del todo: cada ensayo seguía desde donde quedó el anterior y los pasos eran de 0.20 como máximo. Ahora cada ensayo empieza en el punto medio (antes del cue llega `M,<seq>,500,400`, con el marcador `centrado`; no es un paso y no lleva época de ErrP, y también se hace al retomar un ensayo tras una pausa) y un paso mueve hasta 0.30 del rango en 250 ms con la órtesis simulada (~430 ms con el firmware 1.3, que va a 90 °/s). En el simulador (30 sujetos, `estudios/cierre_completo.py`) la órtesis termina cerrada del todo en el 68 % de los ensayos de cerrar (antes 27 %) y abierta del todo en el 75 % de los de relajar (antes 41 %), con el mismo error del agente. Para P2: el paso más grande es ahora 0.30 del rango (250 ms en la órtesis simulada, ~430 ms en la real).

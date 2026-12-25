@@ -88,13 +88,21 @@ FUENTES_EEG = {
     'unicornlsl': {'nombre': None, 'tipo': 'Data', 'canales': 17, 'eeg': list(range(8)),
                    'imu': list(range(8, 14)), 'bateria': 14, 'contador': 15, 'validez': 16},
 }
+# Quien publica el EEG, en la descripcion del flujo LSL (clave ORIGEN_LSL). El gemelo se marca con
+# ORIGEN_GEMELO en sus dos formatos; el casco (puente_lsl.py, app UnicornLSL) no lleva marca. Sirve para
+# saber si hay una PERSONA mirando: sin persona no hace falta movimiento visible para el ErrP.
+ORIGEN_LSL = 'origen'
+ORIGEN_GEMELO = 'gemelo'
 
 
-def crear_info(nombre):
-    """StreamInfo del contrato (pylsl se importa aqui para que config no lo exija)."""
+def crear_info(nombre, origen=None):
+    """StreamInfo del contrato (pylsl se importa aqui para que config no lo exija). `origen`: quien lo
+    publica, en la descripcion (ORIGEN_LSL); el gemelo pone ORIGEN_GEMELO y el casco nada."""
     from pylsl import StreamInfo
     tipo, n, fs, fmt, sid, _ = FLUJOS[nombre]
     info = StreamInfo(nombre, tipo, n, fs, fmt, sid)
+    if origen:
+        info.desc().append_child_value(ORIGEN_LSL, origen)
     etiquetas = {'EEG': [(c, 'microvolts') for c in CANALES_EEG],
                  'IMU': [(c, 'g' if c.startswith('acc') else 'deg/s') for c in CANALES_IMU]}
     if nombre in etiquetas:
@@ -215,6 +223,8 @@ GANANCIA_PASO = 0.30            # paso = ganancia * |2 p' - 1|, entre PASO_VISIB
 CENTRAR_ENSAYO = True           # cada ensayo empieza con la ortesis en el punto medio
 PUNTO_MEDIO = 0.5
 CENTRADO_DURACION_MS = 400      # termina antes de la ventana de MI del primer paso (cue + 1 s)
+# OJO: el firmware 1.3 (OrtesisUSB/OrtesisUDP) ignora la duracion y limita a 90 grados/s: centrar desde un
+# extremo (65 grados del servo de dedos) tarda ~720 ms, aun dentro de los 2 s de ESPERA_PRIMER_PASO_S
 # Un paso que no mueve la ortesis de forma visible (ya estaba en el tope, o le faltaba menos de
 # PASO_VISIBLE) no tiene nada que ver: no hay ErrP que leer. Con True, ese paso cuenta como
 # decision en el analisis, pero el agente no aprende de el y no cuenta como deteccion fallida
@@ -286,9 +296,13 @@ ERRP_DIRECCION_ALFA = 0.05
 CONTROL_REPOSO = 'control_reposo'       # marcador del inicio del control
 
 # ============================ Ortesis (USB serial) ============================
+# Dos protocolos por el cable, a BAUDIOS: el viejo de texto M/A/T (abajo; hardware.OrtesisSerial, --puerto) y el
+# JSON del firmware 1.3 (hardware.OrtesisUSB, --ortesis-usb PUERTO), que es el que corre en la placa real.
 PUERTO_ORTESIS = 'COM4'
 BAUDIOS        = 115200
-DURACION_PASO_MS = 250
+DURACION_PASO_MS = 250          # la usan el protocolo viejo M/A/T, OrtesisSimulada y la mano virtual. El
+# firmware 1.3 la ignora y mueve a 90 grados/s: un paso de 0.30 (39 grados) tarda ~430 ms y uno de 0.08, ~120 ms.
+# La epoca del ErrP se ancla al INICIO del movimiento, asi que la duracion no la mueve.
 # inicio real del movimiento (telemetria T del ESP32): el angulo se aleja del previo mas que esto
 UMBRAL_INICIO_ANGULO = 5          # en unidades del firmware (0-1000)
 # movimiento de cabeza (giroscopio del Unicorn): por encima de esto, la epoca o la ventana es
@@ -308,7 +322,19 @@ PUERTO_ORTESIS_UDP = 8888
 # ESP32 -> PC:  {"ack": 12, "t_ms": 532118}   ACK al llegar un seq nuevo, con el reloj de la ESP32 (ms)
 #               telemetria cada 100 ms: {"seq", "cierre", "pulgar", "i_ma", "fuerza", "paro", "bloqueo",
 #               "vigilancia", "ang", "msg", "ver", "t_ms"}
-UDP_LATIDO_S        = 0.1       # el firmware abre la mano si pasan 0.5 s sin ordenes: la PC repite el estado cada 100 ms
+# Por el cable USB (firmware 1.3, hardware.OrtesisUSB): el MISMO JSON, una linea por mensaje a BAUDIOS, y estas
+# mismas constantes UDP_* (latido, espera del ACK, seq de latidos, errp, velocidad). Diferencias del firmware:
+#   - telemetria cada USB_TELEMETRIA_MS y solo mientras llegan ordenes por USB (2 s); "ang" y "ver" una vez por
+#     segundo; desde el firmware 1.4, cada USB_TELEMETRIA_MOVIMIENTO_MS mientras un servo se mueve, en una linea
+#     corta {"seq", "cierre", "pulgar", "paro", "bloqueo", "t_ms"} (el cliente conserva los demas campos);
+#   - el ACK sale una sola vez por cada seq nuevo (por eso los latidos numeran aparte);
+#   - por el mismo cable salen lineas de texto que no son JSON (saludo "Adaptrode 1.3 ...", "cal_ok ...",
+#     "error en el ciclo: ..."): el cliente las ignora;
+#   - el puerto se abre con DTR y RTS en False para no reiniciar la ESP32.
+USB_TELEMETRIA_MS  = 200       # firmware: CFG['tel_usb_ms']
+USB_TELEMETRIA_MOVIMIENTO_MS = 40   # firmware 1.4: CFG['tel_usb_mov_ms']. Con 200 ms el inicio de un paso de 0.04
+                                    # salia hasta 143 ms tarde (firmware simulado); la epoca del ErrP se corta ahi
+UDP_LATIDO_S       = 0.1       # el firmware abre la mano si pasan 0.5 s sin ordenes: la PC repite el estado cada 100 ms
 UDP_ESPERA_ACK_S    = 0.3       # un ACK que tarda mas cuenta como perdido (el mismo plazo que por USB)
 UDP_TELEMETRIA_VIVA_S = 1.0     # sin telemetria en este tiempo, la ortesis cuenta como desconectada
 UDP_ERRP_LATIDOS    = 3         # el destello de ErrP es un datagrama: se repite en los 3 latidos siguientes (Wi-Fi con perdidas)
@@ -492,3 +518,23 @@ SUFIJO_MEMORIA = '_memoria.pkl'
 MEMORIA_ENSAYOS_MI = 12                 # en lugar de los 36 a 60 de la calibracion completa
 MEMORIA_EPOCAS_ERRP = 40                # en lugar de 120
 MEMORIA_PESO_NUEVO = 3.0                # cada ensayo de hoy pesa como 3 de la sesion previa
+
+# ============================ App web local (app_web.py, apagada por defecto) ============================
+# Un puente de SOLO LECTURA del flujo Estado a paginas web en la red local: operador (celular) y piloto (tablet).
+# No manda nada a la ortesis ni al orquestador: el servidor solo contesta GET y el flujo de vuelta es SSE
+# (una sola direccion). Escucha en 127.0.0.1; con --red, en toda la red local (los datos de la sesion se ven
+# desde cualquier equipo de esa red: usar una red propia, nunca la del campus).
+APP_WEB = {
+    'puerto': 8765,
+    'max_hz': 20,                 # a lo mas tantas vistas por segundo por cliente (los pasos llegan a ~1.8 Hz)
+    'serie_pasos': 60,            # pasos que guarda la grafica del operador
+    'ventana_aciertos': 20,       # pasos (sin excluidos) del acierto reciente agente / sombra
+    'sin_datos_s': 5.0,           # sin eventos en este tiempo, la vista dice que el orquestador no publica
+    'latido_s': 15.0,             # SSE: un comentario cada tanto para que el celular no cierre la conexion
+    'buscar_flujos_s': 2.0,       # cada cuanto busca flujos Estado nuevos (cada sesion crea el suyo)
+}
+FASES_PILOTO = {                  # lo unico que la pantalla del piloto dice del estado: sin cifras ni bloques
+    'IMPEDANCIAS': 'Preparando', 'CAL_MI': 'Calibrando', 'CAL_ERRP': 'Calibrando',
+    'LAZO_ESTATICO': 'Sesion', 'LAZO_ADAPTATIVO': 'Sesion', 'APRENDIZAJE_CONGELADO': 'Sesion', 'PERTURBACION': 'Sesion',
+    'PAUSA_SEGURA': 'Pausa', 'EVALUACION': 'Terminado',
+}

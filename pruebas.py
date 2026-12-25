@@ -1070,6 +1070,45 @@ def senal_sham():
     return "'nula' deja P_hat en el prior; 'recientes' permuta sin repetir ni adelantar; intervalo de la diferencia"
 
 
+@prueba
+def chequeo_umbral_detector():
+    """Issue #20: el chequeo predictivo (CUSUM) cuenta las detecciones con el mismo umbral con que se
+    miden sens y espec (cfg.umbral_detector, el de Neyman-Pearson), no con 0.5 fijo; un detector sin
+    informacion (el sham 'nula') no lo mueve; el orquestador le pasa ese umbral al agente al preparar
+    y cuando el detector co-adaptativo cambia de modelo."""
+    import types
+    from agente_errp import AgenteErrP, ConfigAgente, SenalSham
+
+    def cusum(umbral, p_errp, sens=0.8, espec=0.9, pasos=3):
+        ag = AgenteErrP([1.0], 0.0, ConfigAgente(salida_detector='calibrada', p_error_calibracion=0.3,
+                                                 umbral_detector=umbral, usar_sesgo=False))
+        for _ in range(pasos):                       # p' = 0.95: el agente predice ~5 % de error
+            ag.decidir([3.0])
+            ag.actualizar(p_errp, False, 1.0, sens, espec)
+        return ag.cusum_pred
+
+    assert cusum(0.3, 0.4) > 2.0, 'con umbral NP 0.3, p_errp 0.4 es una deteccion y el CUSUM sube'
+    assert cusum(0.5, 0.4) == 0.0, 'con 0.5 la misma epoca no cuenta (lo que hacia antes)'
+    assert cusum(0.6, 0.55) == 0.0, 'con umbral NP 0.6, p_errp 0.55 ya no es deteccion'
+    assert ConfigAgente().umbral_detector == 0.5, 'el defecto (simulador, binaria) no cambia'
+    nula = SenalSham('nula')
+    p, s, e = nula(0.99, ConfigAgente(p_error_calibracion=0.3))
+    assert cusum(0.1, p, s, e, pasos=10) == 0.0, "el sham 'nula' (sens = espec = 0.5) no mueve el chequeo"
+
+    import orquestador
+    a = orquestador.argumentos(['sim', '--ciclo', '0', '--semilla', '3', '--pasos_estatico', '5'])
+    orq = orquestador.Orquestador(orquestador.BackendSim(a), a)
+    original = orq.b.preparar
+    orq.b.preparar = lambda o: dict(original(o), umbral=0.31)
+    assert orq.preparar()
+    assert orq.agente.cfg.umbral_detector == orq.umbral_errp == 0.31
+    orq.b.coadapta = types.SimpleNamespace(version=2)
+    orq.detector_cambiado(types.SimpleNamespace(sens=0.8, espec=0.92, umbral=0.27, p_error_cal=0.3))
+    assert orq.agente.cfg.umbral_detector == orq.umbral_errp == 0.27
+    return ('CUSUM con el umbral del detector (0.3: sube; 0.5: no); el sham nula no lo mueve; '
+            'el orquestador pasa el umbral al preparar y al cambiar de detector')
+
+
 def _sesion_sham(semilla, orden, fuente=config.SHAM_ERRP_FUENTE, extra=()):
     import orquestador
     a = orquestador.argumentos(['sim', '--ciclo', '0', '--semilla', str(semilla), '--pasos_estatico', '20', '--sham',
@@ -2857,6 +2896,134 @@ def ortesis_serial_reconecta():
 
 
 @prueba
+def telemetria_usb_en_movimiento():
+    """Firmware 1.4: por USB la telemetria sale cada 40 ms mientras el servo se mueve (linea corta). Con la de 200 ms
+    del 1.3 el inicio de un paso chico salia tarde (la epoca del ErrP se corta ahi): se mide contra el firmware
+    simulado con y sin la telemetria rapida. La linea corta no borra lo que no trae (vigilancia, i_ma) en el cliente."""
+    import numpy as np
+    import hardware
+    import ortesis_udp_sim as sim
+
+    def errores(rapida):
+        fw = sim.FirmwareSimulado(usb=True, origen_ms=1_234_567)
+        fw.telemetria_rapida = rapida
+        fw.iniciar()
+        o = hardware.OrtesisUSB('COMX', abrir=lambda: fw.serie)
+        try:
+            time.sleep(1.2)
+            p, e = 0.5, []
+            o.mover(p)
+            time.sleep(0.8)
+            for k in range(8):
+                p += 0.04 if k % 2 == 0 else -0.04                    # pasos de 0.04: el caso dificil
+                seq, t_ack, _ = o.mover(p)
+                t0, _ = o.inicio_movimiento(seq, t_ack)              # con o sin telemetria: el error de lo que se usa
+                e.append(abs(t0 - (t_ack + hardware.latencia_mecanica_simulada(seq, 0))) * 1000)
+                time.sleep(0.3)
+            assert 'vigilancia' in o.ultima_tel and 'i_ma' in o.ultima_tel, o.ultima_tel
+            return np.array(e)
+        finally:
+            o.cerrar()
+            fw.detener()
+    lenta, rapida = errores(False), errores(True)
+    assert rapida.max() < 60, rapida                                  # el ciclo del simulado es de 20 ms
+    assert lenta.mean() > rapida.mean() + 10, (lenta, rapida)
+    return (f'paso de 0.04: error del inicio medio {lenta.mean():.0f} ms (|max| {lenta.max():.0f}) con 200 ms y '
+            f'{rapida.mean():.0f} ms (|max| {rapida.max():.0f}) con 40 ms en movimiento (firmware simulado)')
+
+
+@prueba
+def ortesis_usb():
+    """OrtesisUSB (firmware 1.3 por el cable, JSON por lineas) contra el firmware simulado con un puerto serie en
+    memoria, sin placa ni pty: ACK en el reloj de LSL con seq de uno en uno pese a los latidos, texto y JSON roto
+    ignorados, ACK perdido sin bloqueo, inicio del movimiento con la telemetria de 5 Hz, errp repetido en los
+    latidos, paro en ROJO, y el puerto que cae y se reabre solo sin reiniciar seq."""
+    import math
+    from pylsl import local_clock
+    import hardware
+    import ortesis_udp_sim as sim
+    from salud import Vigilante
+    fw = sim.FirmwareSimulado(usb=True, origen_ms=7_654_321).iniciar()     # su reloj en ms no se parece al de LSL
+    mundo = {'aperturas': 0, 'falla': False}
+
+    def abrir():
+        mundo['aperturas'] += 1
+        if mundo['falla']:
+            raise OSError('no existe el puerto')
+        return fw.serie
+    o = hardware.OrtesisUSB('COMX', abrir=abrir)
+    try:
+        assert o._clock is local_clock and o.conectada() and o.lecturas()['puerto_ok']
+        # el saludo ya llego; ahora mas texto del firmware, JSON roto, JSON que no es objeto y bytes que no son UTF-8
+        for linea in ('cal_ok dedos guardada', 'error en el ciclo: ValueError()', '{"ack": 3, "t_ms"', '[1, 2]', '"t_ms"', '17'):
+            fw.serie.escribir_esp(linea)
+        with fw.serie._cv:
+            fw.serie.a_pc += b'\xff\xfe\x00basura\n'
+        time.sleep(1.2)                                                       # latidos: reloj sincronizado
+        assert o.conectada() and o.ang == [sim.ABIERTA, sim.CERRADA]          # 'ang' llega una vez por segundo
+        desvios = []
+        for k in range(6):
+            antes = local_clock()
+            seq, t_ack, rtt = o.mover(0.3 if k % 2 else 0.6)
+            despues = local_clock()
+            assert seq == k + 1, seq                                          # los latidos numeran aparte
+            assert antes - 0.005 <= t_ack <= despues + 0.005, (k, antes, t_ack, despues)
+            assert o.metodo == 'ack' and 0 <= rtt < 100, (o.metodo, rtt)
+            desvios.append(t_ack - (antes + despues) / 2)
+            time.sleep(0.3)
+        assert fw.vigilancia is False and sum(1 for s_, _ in fw.recibidos if s_ and s_ > config.UDP_SEQ_LATIDO) > 10
+        assert max(abs(d) for d in desvios) < 0.025, desvios                  # ACK en el ciclo de 20 ms del firmware
+        # inicio del movimiento con la telemetria de 5 Hz: la rampa del servo lo da aunque las muestras disten 200 ms
+        time.sleep(1.5)
+        seq, t_ack, _ = o.mover(0.95)
+        t0, como = o.inicio_movimiento(seq, t_ack)
+        lat = hardware.latencia_mecanica_simulada(seq, 0)
+        assert como == 'telemetria' and abs(t0 - (t_ack + lat)) < 0.05, (como, t0 - t_ack, lat)
+        # ACK perdido: no bloquea mas que config.UDP_ESPERA_ACK_S y el paso siguiente funciona
+        fw.perder_acks.add(o.seq + 1)
+        t = time.time()
+        seq3, t_ack3, rtt3 = o.mover(0.4)
+        assert t_ack3 is None and math.isnan(rtt3) and o.acks_perdidos == 1
+        assert time.time() - t < config.UDP_ESPERA_ACK_S + 0.1, time.time() - t
+        assert o.mover(0.5)[1] is not None and o.acks_perdidos == 0 and o.seq == seq3 + 1
+        # errp: el inmediato y los config.UDP_ERRP_LATIDOS latidos siguientes
+        n0 = len(fw.destellos)
+        o.errp()
+        time.sleep(0.6)
+        assert len(fw.destellos) - n0 == 1 + config.UDP_ERRP_LATIDOS, len(fw.destellos) - n0
+        # paro de emergencia: el Vigilante lo pone en ROJO
+        v, bien = Vigilante(), {'edad_s': 0.02, 'tasa_hz': 250.0, 'canales': {}}
+        v.actualizar(0.0, eeg=bien, ortesis=o.lecturas(), reloj_ms=0.0)
+        assert v.colores['ortesis'] == config.VERDE, v.detalle
+        fw.paro = True
+        time.sleep(0.5)
+        v.actualizar(1.0, eeg=bien, ortesis=o.lecturas(), reloj_ms=0.0)
+        assert o.lecturas()['paro'] and v.colores['ortesis'] == config.ROJO and 'paro' in v.detalle['ortesis']
+        fw.paro = False
+        # el cable se suelta: sin ACK de inmediato; no reabre mientras el puerto no exista; al volver, seq continua
+        mundo['falla'], fw.serie.caido = True, True
+        time.sleep(0.2)
+        t = time.time()
+        seq4, t_ack4, _ = o.mover(0.5)
+        assert t_ack4 is None and time.time() - t < 0.05 and not o.lecturas()['puerto_ok'] and not o.conectada()
+        time.sleep(1.0)
+        assert not o.lecturas()['puerto_ok'] and mundo['aperturas'] >= 2              # lo intento y fallo
+        mundo['falla'], fw.serie.caido = False, False
+        t_fin = time.time() + 10
+        while not o.lecturas()['puerto_ok'] and time.time() < t_fin:
+            time.sleep(0.05)
+        assert o.lecturas()['puerto_ok'], 'no se reabrio'
+        seq5, t_ack5, _ = o.mover(0.5)
+        assert seq5 == seq4 + 1 and t_ack5 is not None and o.acks_perdidos == 0
+    finally:
+        o.cerrar()
+        fw.detener()
+    return (f'ACK en el reloj de LSL (desvio {max(abs(d) for d in desvios) * 1000:.0f} ms), seq sin saltos; texto y JSON roto '
+            f'ignorados; inicio por telemetria de 5 Hz a {abs(t0 - t_ack - lat) * 1000:.0f} ms; errp repetido; paro en ROJO; '
+            f"reabre solo ({mundo['aperturas']} aperturas)")
+
+
+@prueba
 def reconexion_eeg():
     """El flujo de EEG muere y vuelve como instancia nueva con OTRO desfase de reloj:
     EntradaEEG se reconecta, el reloj no queda en ROJO, la pausa puede terminar y
@@ -3891,6 +4058,11 @@ def demo_comandos():
     cmd = demo.comandos('gemelo', a)
     assert cmd['fuente'] == ('cerebro_sintetico.py', []) and 'tablero' not in cmd and 'narrador' not in cmd
     assert cmd['orquestador'] == ('orquestador.py', ['real', '--puerto', 'COM7'])
+    # la app web de solo lectura: apagada por defecto; local o en la red solo si se pide
+    assert 'app' not in cmd
+    for opcion, args in ((['--app-web'], []), (['--app-web', 'red'], ['--red'])):
+        cmd = demo.comandos('gemelo', demo.argumentos(['lanzar', '--plan', 'gemelo', '--ortesis-sim', *opcion]))
+        assert cmd['app'] == ('app_web.py', args), cmd.get('app')
     # la app UnicornLSL es la fuente: no se lanza ningun puente
     a = demo.argumentos(['lanzar', '--plan', 'unicornlsl', '--ortesis-sim', '--eeg-nombre', 'UN-1'])
     cmd = demo.comandos('unicornlsl', a)
@@ -3922,6 +4094,85 @@ def demo_comandos():
         texto = (config.RAIZ / script).read_text(encoding='utf-8')
         for b in banderas:
             assert f"'{b}'" in texto, f'{script} ya no tiene la bandera {b}, que demo.py usa'
+
+
+@prueba
+def banderas_ortesis_usb():
+    """--ortesis-usb PUERTO (firmware 1.3 por cable) en el orquestador y en demo.py: se produce, se acepta, crea
+    OrtesisUSB con el reloj de LSL, sobrevive a --reanudar, el NO GO del CP1 manda a verificarla con su bandera,
+    y es excluyente con --ortesis-sim y --ortesis-udp. Los scripts de la ortesis tambien la aceptan."""
+    import argparse
+    import contextlib
+    import io
+    import tempfile
+    import types
+    from pathlib import Path
+    from pylsl import local_clock
+    import demo
+    import orquestador
+
+    def falla(f):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                f()
+        except SystemExit:
+            return True
+        return False
+    a = orquestador.argumentos(['real', '--ortesis-usb', 'COM5'])
+    assert a.ortesis_usb == 'COM5' and not a.ortesis_sim and a.ortesis_udp is None
+    for otra in (['--ortesis-sim'], ['--ortesis-udp'], ['--ortesis-udp', '10.0.0.5']):
+        assert falla(lambda: orquestador.argumentos(['real', '--ortesis-usb', 'COM5'] + otra)), otra
+    # crear_ortesis: OrtesisUSB con el puerto y el reloj de LSL
+    creadas = []
+    hw = types.SimpleNamespace(OrtesisUSB=lambda puerto, reloj=None: creadas.append((puerto, reloj)) or 'usb',
+                               OrtesisSerial=lambda puerto: 'serial')
+    assert orquestador.crear_ortesis(hw, a) == 'usb' and creadas == [('COM5', local_clock)]
+    assert orquestador.crear_ortesis(hw, orquestador.argumentos(['real', '--puerto', 'COM5'])) == 'serial'
+    # --reanudar: la ortesis de la linea de comandos manda sobre la guardada
+    inst = {'args': vars(orquestador.argumentos(['real', '--ortesis-udp']))}
+    r = orquestador.argumentos_reanudados(inst, a)
+    assert r.ortesis_usb == 'COM5' and r.ortesis_udp is None and not r.ortesis_sim
+    viejo = {'args': {k: v for k, v in vars(orquestador.argumentos(['real', '--ortesis-sim'])).items() if k != 'ortesis_usb'}}
+    r = orquestador.argumentos_reanudados(viejo, a)                    # una instantanea de antes de la bandera
+    assert r.ortesis_usb == 'COM5' and not r.ortesis_sim
+    # NO GO del CP1 por latencia: verificar con --ortesis-usb, no con --puerto
+    eventos = []
+    orq = types.SimpleNamespace(salidas=types.SimpleNamespace(estado=lambda **d: eventos.append(d),
+                                                              no_go={'n': 1, 'motivo': 'latencia', 'datos': {'latencia_ok': False}}),
+                                fsm=types.SimpleNamespace(estado='IMPEDANCIAS'))
+    with contextlib.redirect_stdout(io.StringIO()):
+        ev = orquestador.anunciar_detencion(orq, a)
+    texto = ' '.join(ev['que_hacer'])
+    assert 'verificar_ortesis.py --ortesis-usb COM5' in texto and '--puerto' not in texto, texto
+    # demo.py: lanzar, preflight y planb la producen y el orquestador la acepta
+    d = demo.argumentos(['lanzar', '--plan', 'gemelo', '--ortesis-usb', 'COM5', '--', '--sham'])
+    orq_args = demo.comandos('gemelo', d, d.extras)['orquestador'][1]
+    assert orq_args == ['real', '--ortesis-usb', 'COM5', '--sham'], orq_args
+    assert orquestador.argumentos(orq_args).ortesis_usb == 'COM5'
+    for orden in ('lanzar', 'preflight', 'planb'):
+        assert demo.argumentos([orden, '--ortesis-usb', 'COM5']).ortesis_usb == 'COM5'
+        for otra in (['--ortesis-sim'], ['--ortesis-udp']):
+            assert falla(lambda: demo.argumentos([orden, '--ortesis-usb', 'COM5'] + otra)), (orden, otra)
+    # preflight: pide pyserial y revisa que el COM exista, con la bandera correcta en el que hacer
+    vistos = []
+    demo.revisar_dependencias('gemelo', False, True, vistos.append)
+    assert 'serial' in vistos
+    assert demo.revisar_puerto('COM4', False, lambda: ['COM5'], ortesis_usb='COM5')[0]['estado'] == 'OK'
+    r = demo.revisar_puerto('COM4', False, lambda: ['COM4'], ortesis_usb='COM5')[0]
+    assert r['estado'] == 'FALLA' and '--ortesis-usb' in r['que_hacer'] and 'COM5' in r['texto'], r
+    with tempfile.TemporaryDirectory() as tmp:
+        carpeta, ahora = Path(tmp), lambda: 1_000_000.0
+        assert 'verificar_ortesis.py --ortesis-usb COM5' in demo.revisar_verificaciones('gemelo', False, carpeta, ahora, ortesis_usb='COM5')[0]['que_hacer']
+        (carpeta / 'verificacion_ortesis.json').write_text(json.dumps({'t': 1_000_000.0, 'veredicto': 'OK: x', 'ortesis': 'serial_mat'}))
+        r = demo.revisar_verificaciones('gemelo', False, carpeta, ahora, ortesis_usb='COM5')[0]
+        assert r['estado'] == 'AVISO' and '--ortesis-usb COM5' in r['que_hacer'], r
+        (carpeta / 'verificacion_ortesis.json').write_text(json.dumps({'t': 1_000_000.0, 'veredicto': 'OK: x', 'ortesis': 'usb_json'}))
+        assert demo.revisar_verificaciones('gemelo', False, carpeta, ahora, ortesis_usb='COM5')[0]['estado'] == 'OK'
+    # los demas scripts que mueven la ortesis la aceptan y crean OrtesisUSB
+    for script in ('verificar_ortesis.py', 'repetir_sesion.py', 'bloque_sham.py', 'estado_sistema.py'):
+        texto = (config.RAIZ / script).read_text(encoding='utf-8')
+        assert "'--ortesis-usb'" in texto and 'OrtesisUSB(' in texto, script
+    return 'orquestador y demo.py producen y aceptan --ortesis-usb; excluyente; reanudar, NO GO y preflight la respetan'
 
 
 @prueba
@@ -4400,6 +4651,10 @@ def demo_lanzar_simulado():
         demo.planb(demo.argumentos(['planb', '--puerto', 'COM9']), salida=lineas.append, resultados=res, procesos=_ProcesosFalsos(res / 'l2'),
                    dormir=lambda s: None, correr_foreground=correr())
         assert foreground[0][-2:] == ['--puerto', 'COM9']
+        foreground.clear()
+        demo.planb(demo.argumentos(['planb', '--ortesis-usb', 'COM5']), salida=lineas.append, resultados=res, procesos=_ProcesosFalsos(res / 'l3'),
+                   dormir=lambda s: None, correr_foreground=correr())
+        assert foreground[0][-2:] == ['--ortesis-usb', 'COM5'] and '--puerto' not in foreground[0]
 
 
 @prueba
@@ -5022,6 +5277,183 @@ def cp1_red_robusto():
 
 
 @prueba
+def sin_estimulo_visible():
+    """La calibracion de ErrP no corre si el piloto no veria moverse nada (lo que le paso a P001): ortesis
+    simulada, sin --mano-virtual y un EEG que no es del gemelo. El gemelo se reconoce por la descripcion de su
+    flujo LSL (config.ORIGEN_LSL), el casco no la lleva. Se detiene ANTES del CP1 y el aviso dice CP3."""
+    import types
+    import orquestador
+    import hardware as hw
+    import detencion as dt
+    from pylsl import StreamInfo, StreamOutlet
+    f = orquestador.falta_estimulo_visible
+    g = config.ORIGEN_GEMELO
+    assert f(True, False, '') and f(True, False, 'otro')                     # persona, nada visible: se detiene
+    assert not f(True, True, '') and not f(False, False, '')                  # mano virtual u ortesis real: pasa
+    assert not f(True, False, g) and not f(True, False, '', permitir=True)    # gemelo, o a proposito
+    assert config.crear_info('EEG', origen=g).desc().child_value(config.ORIGEN_LSL) == g
+    assert config.crear_info('EEG').desc().child_value(config.ORIGEN_LSL) == ''
+    roto = types.SimpleNamespace(info=lambda timeout: (_ for _ in ()).throw(RuntimeError('perdido')))
+    assert hw.origen_del_flujo(roto) == ''
+    # un flujo LSL de verdad (otro nombre, para no chocar con nada): EntradaEEG lee su origen
+    info = StreamInfo('EEG_prueba_origen', 'EEG', 8, 250, 'float32', 'prueba_origen')
+    info.desc().append_child_value(config.ORIGEN_LSL, g)
+    salida = StreamOutlet(info)
+    e = hw.EntradaEEG(nombre='EEG_prueba_origen', timeout=5.0)
+    try:
+        assert e.origen == g, e.origen
+    finally:
+        e.cerrar()
+        del salida
+    # el backend real se detiene antes del CP1, con el motivo para el aviso del tablero
+    b = object.__new__(orquestador.BackendReal)
+    b.hw = hw
+    b.a = types.SimpleNamespace(saltar_calibracion=False, ortesis_sim=True, mano_virtual=False, permitir_sin_estimulo=False)
+    b.revisar = lambda orq: (_ for _ in ()).throw(AssertionError('llego al CP1'))
+    orq = types.SimpleNamespace(salidas=types.SimpleNamespace(no_go=None))
+    b.eeg = types.SimpleNamespace(origen='')
+    assert b.preparar(orq) is None and orq.salidas.no_go['n'] == 3 and orq.salidas.no_go['datos'] == {'sin_estimulo': True}
+    b.eeg.origen, b.revisar = g, (lambda orq: False)                          # con el gemelo sigue hasta el CP1
+    orq.salidas.no_go = None
+    assert b.preparar(orq) is None and orq.salidas.no_go is None
+    texto = ' '.join(dt.pasos(3, {'sin_estimulo': True}))
+    assert '--mano-virtual' in texto and '--ortesis-usb' in texto and 'gemelo' in texto
+    assert '--permitir-sin-estimulo' in open('docs/DOMINGO.md', encoding='utf-8').read()
+    return 'persona + simulada + sin mano: NO GO antes del CP1 (CP3, sin_estimulo); gemelo, mano virtual u ortesis real: pasa'
+
+
+@prueba
+def sin_flujo_eeg():
+    """Sin flujo de EEG al arrancar el backend real ya no sale un traceback: el aviso de NO GO (CP1, sin muestras,
+    con que hacer) va a la consola y al tablero por un flujo Estado propio, y el proceso sale con SALIDA_NO_GO."""
+    import json
+    import orquestador
+    import hardware as hw
+    publicados, original_backend, original_pub = [], orquestador.BackendReal, orquestador._publicar_estado_suelto
+
+    def sin_casco(a):
+        raise hw.SinFlujoEEG('No encontre el flujo de EEG (name=EEG).')
+    orquestador.BackendReal, orquestador._publicar_estado_suelto = sin_casco, publicados.append
+    try:
+        orquestador.main(['real', '--ortesis-sim'])
+        raise AssertionError('no salio')
+    except SystemExit as e:
+        assert e.code == config.SALIDA_NO_GO, e.code
+    finally:
+        orquestador.BackendReal, orquestador._publicar_estado_suelto = original_backend, original_pub
+    ev = publicados[0]
+    assert ev['tipo'] == 'detenida' and ev['n'] == 1 and 'EEG' in ev['motivo'], ev
+    assert 'ver_flujos.py' in json.dumps(ev)
+    roto = orquestador.anunciar_sin_arrancar(orquestador.argumentos(['real']), 1, 'x', {},
+                                             publicar=lambda ev: (_ for _ in ()).throw(OSError('sin red')))
+    assert roto['n'] == 1                                                     # un fallo al publicar no rompe nada
+    return 'sin EEG: CP1 con que hacer en consola y tablero, y salida 4 (antes, traceback)'
+
+
+@prueba
+def app_web():
+    """app_web.py, el puente de solo lectura del flujo Estado a la web: el resumen (aciertos, mano, NO GO, sham),
+    que la vista del piloto no lleve nada de la sesion, el servidor (paginas, JSON, SSE, 405 a todo lo que no es
+    GET, sin salir de web/) y el lector con un flujo Estado de verdad."""
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+    from pylsl import StreamOutlet
+    import app_web as aw
+    r = aw.Resumen()
+    r.observar({'tipo': 'checkpoint', 'n': 1, 'ok': True, 'texto': 'senal y ortesis'})
+    r.observar({'tipo': 'cue', 'meta': 1})
+    errores = [0, 1, 0, 0, 1, 0, 0, 0, 0, 0]
+    for k, e in enumerate(errores):
+        r.observar({'tipo': 'paso', 'paso': k + 1, 'estado': 'LAZO_ADAPTATIVO', 'meta': 1, 'angulo': 0.1 * k, 'p_prima': 0.6,
+                    'error': e, 'error_sombra': 1, 'beta': 0.2, 'sd_beta': float('nan'), 'excluido': '', 'bloque': 'A',
+                    'detectado': bool(e), 'latencia_ms': 8.0, 'salud': {'eeg': 'VERDE', 'ortesis': 'VERDE'}})
+    r.observar({'tipo': 'paso', 'paso': 11, 'meta': 1, 'angulo': 0.95, 'error': 1, 'error_sombra': 1, 'excluido': 'pausa'})
+    v = r.vista('operador')
+    assert v['estado'] == 'LAZO_ADAPTATIVO' and v['conteo'] == {'pasos': 11, 'ajenos': 0, 'excluidos': 1, 'errp': 2}, v['conteo']
+    assert v['aciertos'] == {'agente': 0.8, 'sombra': 0.0, 'n': 10}, v['aciertos']       # el excluido no cuenta
+    assert v['mano']['angulo'] == 0.95 and v['destello'] == 2 and v['senal']['texto'] == 'CERRAR'
+    json.dumps(v, allow_nan=False)                                     # el NaN de sd_beta no llega como NaN
+    # el evento 'mano' manda: despues, los 'paso' ya no mueven la mano
+    r.observar({'tipo': 'mano', 'angulo': 0.3, 'ms': 250, 'seq': 40})
+    r.observar({'tipo': 'paso', 'paso': 12, 'angulo': 0.9, 'error': 0, 'error_sombra': 0, 'excluido': ''})
+    assert r.vista('operador')['mano']['angulo'] == 0.3
+    r.observar({'tipo': 'aviso_ajeno', 'meta': 1})
+    assert r.vista('piloto')['automatico'] and r.vista('operador')['automatico']
+    r.observar({'tipo': 'bloque_sham', 'letra': 'B', 'nombre': 'sham', 'pasos': 80})
+    r.observar({'tipo': 'sham', 'orden': ['sham', 'real'], 'dif': 0.18, 'real': {'agente': 0.3, 'pasos': 25}})
+    r.observar({'tipo': 'detenida', 'n': 3, 'titulo': 'Sesion detenida en CP3', 'motivo': 'ErrP: BA 0.6', 'que_hacer': ['a', 'b']})
+    pil = r.vista('piloto')
+    assert set(pil) == {'rol', 'version', 'fase', 'senal', 'automatico', 'conectado'}, pil
+    assert pil['fase'] == 'Pausa' and pil['senal'] == 'CERRAR'
+    texto_piloto = json.dumps(pil)
+    for prohibido in ('sham', 'real', 'bloque', 'beta', 'error', 'CP3', 'BA'):   # nada que delate el bloque ni cifras
+        assert prohibido not in texto_piloto, (prohibido, texto_piloto)
+    op = r.vista('operador')
+    assert op['detenida']['que_hacer'] == ['a', 'b'] and op['bloque']['letra'] == 'B' and op['sham']['dif'] == 0.18
+    r.observar('no es un dict')
+    r.observar({'tipo': 'desconocido', 'x': 1})
+    # el servidor: puerto libre, solo esta laptop
+    r2 = aw.Resumen()
+    s = aw.servidor(r2, '127.0.0.1', 0)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{s.server_address[1]}'
+    try:
+        for ruta, marca in (('/', b'Consola ortesis-bci'), ('/piloto', b'Pantalla del piloto'), ('/static/mano3d.js', b'Ortesis3D'),
+                            ('/static/vendor/three.min.js', b'THREE')):
+            with urllib.request.urlopen(base + ruta, timeout=5) as resp:
+                assert resp.status == 200 and marca in resp.read(), ruta
+        with urllib.request.urlopen(base + '/estado?rol=piloto', timeout=5) as resp:
+            assert json.loads(resp.read())['rol'] == 'piloto'
+        for ruta, codigo, metodo in (('/static/../config.py', 404, 'GET'), ('/static/%2e%2e/config.py', 404, 'GET'),
+                                     ('/estado?rol=jefe', 400, 'GET'), ('/', 405, 'POST'), ('/eventos', 405, 'PUT'),
+                                     ('/', 405, 'DELETE')):
+            try:
+                urllib.request.urlopen(urllib.request.Request(base + ruta, method=metodo, data=b'x' if metodo != 'GET' else None), timeout=5)
+                raise AssertionError(f'{metodo} {ruta} contesto 200')
+            except urllib.error.HTTPError as e:
+                assert e.code == codigo, (metodo, ruta, e.code)
+        # SSE: la vista llega al conectarse y otra vez en cuanto cambia
+        resp = urllib.request.urlopen(base + '/eventos?rol=operador', timeout=5)
+
+        def leer_evento():
+            while True:
+                linea = resp.readline()
+                if linea.startswith(b'data: '):
+                    return json.loads(linea[6:])
+        primera = leer_evento()
+        t0 = time.monotonic()
+        r2.observar({'tipo': 'cue', 'meta': -1})
+        segunda = leer_evento()
+        demora = time.monotonic() - t0
+        assert segunda['version'] > primera['version'] and segunda['senal']['texto'] == 'RELAJA' and demora < 0.5, demora
+        resp.close()
+    finally:
+        s.shutdown()
+        s.server_close()
+    # el lector con un flujo Estado de verdad: lo encuentra y reinicia el resumen al llegar otra sesion
+    r3 = aw.Resumen()
+    lector = aw.Lector(r3).iniciar()
+    salida = StreamOutlet(config.crear_info('Estado'))
+    try:
+        t_fin = time.monotonic() + 10
+        while time.monotonic() < t_fin and r3.estado != 'CAL_MI':
+            salida.push_sample([json.dumps({'tipo': 'salud', 'estado': 'CAL_MI', 'colores': {'eeg': 'VERDE'}})])
+            time.sleep(0.2)
+        assert r3.estado == 'CAL_MI' and r3.fuentes >= 1, (r3.estado, r3.fuentes)
+        otra = StreamOutlet(config.crear_info('Estado'))
+        t_fin = time.monotonic() + 10
+        while time.monotonic() < t_fin and r3.estado != 'IMPEDANCIAS':
+            otra.push_sample([json.dumps({'tipo': 'salud', 'estado': 'IMPEDANCIAS', 'colores': {}})])
+            time.sleep(0.2)
+        assert r3.estado == 'IMPEDANCIAS', r3.estado
+    finally:
+        lector.detener()
+    return f'resumen, piloto sin cifras ni bloques, solo GET (405 al resto), SSE en {demora * 1000:.0f} ms, lector con LSL'
+
+
+@prueba
 def detencion_texto():
     """detencion.py: que dice la parada de cada CP (el arbol de docs/DOMINGO.md, seccion 5), con los numeros que decidieron el NO GO."""
     import json
@@ -5228,6 +5660,8 @@ def detencion_orquestador():
     import hardware
 
     class EEGFalso:
+        origen = config.ORIGEN_GEMELO                                     # como el gemelo: no lo frena sin_estimulo
+
         def __init__(self, filas):
             self.filas = filas
 
@@ -5629,11 +6063,11 @@ RAPIDAS = ['contrato', 'vigilante', 'semaforo_piloto', 'retroceso', 'agente_basi
            'paso_sin_movimiento',
            'iic_estimador', 'gemelo_embodiment',
            'orquestador_ajenos', 'cuestionario', 'deriva_reloj', 'plan_caos', 'caos_sim',
-           'caos_agente_vs_sombra', 'senal_sham', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
+           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'app_web', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
            'detector_umbral_anidado', 'decoder_preentrenado', 'intervalo_por_ensayos', 'senal_valida', 'ortesis_sin_ack',
-           'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
+           'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'telemetria_usb_en_movimiento', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
            'estado_sistema', 'memoria_sesiones',
-           'demo_comandos', 'demo_ortesis_udp', 'demo_firmware_simulado', 'demo_revisiones', 'demo_limpiar_modelos', 'demo_esperar_flujo', 'demo_procesos', 'demo_lanzar_simulado', 'visor_eeg', 'toques_electrodos', 'senal_neutra', 'decoder_canales_mi', 'mano_virtual_logica', 'mano_virtual_ventana_falsa', 'ventana_mi_lazo', 'cp1_red_robusto', 'detencion_texto', 'detencion_orquestador', 'tablero_detenida', 'sensor_fuerza']
+           'demo_comandos', 'banderas_ortesis_usb', 'demo_ortesis_udp', 'demo_firmware_simulado', 'demo_revisiones', 'demo_limpiar_modelos', 'demo_esperar_flujo', 'demo_procesos', 'demo_lanzar_simulado', 'visor_eeg', 'toques_electrodos', 'senal_neutra', 'decoder_canales_mi', 'mano_virtual_logica', 'mano_virtual_ventana_falsa', 'ventana_mi_lazo', 'cp1_red_robusto', 'detencion_texto', 'detencion_orquestador', 'tablero_detenida', 'sensor_fuerza']
 CON_LSL = ['detector_coadaptativo', 'reanudar', 'reconexion_eeg', 'silencio_sin_recrear', 'dos_flujos_eeg', 'entrada_unicorn',
            'verificar_unicorn', 'puente_hora_por_contador', 'gemelo_unicorn', 'estado_sistema_lsl', 'demo_gemelo_en_vivo']
 LAZO_REAL = ['lazo_real_sintetico', 'lazo_real_caos', 'lazo_real_memoria']
