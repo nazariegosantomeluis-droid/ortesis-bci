@@ -350,6 +350,8 @@ def comandos(plan, a, extras=(), ahora=time.time):
         cmd['tablero'] = ('tablero.py', t)
     if a.narrador:
         cmd['narrador'] = ('narrador.py', ['--idioma', a.idioma])
+    if getattr(a, 'app_web', None):                      # la app web de solo lectura (celular del operador, tablet del piloto)
+        cmd['app'] = ('app_web.py', ['--red'] if a.app_web == 'red' else [])
     if getattr(a, 'mano_virtual', False):                 # la mano a pantalla completa, de segunda pantalla o en lugar de la ortesis
         pantalla = getattr(a, 'pantalla', None)
         cmd['mano'] = ('mano_virtual.py', [] if pantalla is None else ['--pantalla', str(pantalla)])
@@ -524,7 +526,7 @@ def lanzar(a, extras=(), salida=print, procesos=None, resolver=_resolver_lsl, co
             procesos.lanzar('fuente', nombre, args)
             esperar_flujo('EEG', resolver, procesos, 'fuente', ESPERA_FLUJO_S[a.plan], dormir=dormir)
             salida('  flujo EEG listo')
-        for clave in ('narrador', 'tablero', 'mano'):
+        for clave in ('narrador', 'tablero', 'mano', 'app'):
             if clave in cmd:
                 procesos.lanzar(clave, *cmd[clave])
                 dormir(2.0)
@@ -628,6 +630,9 @@ def argumentos(argv=None):
                    help='abre mano_virtual.py (mano a pantalla completa con las mismas ordenes que la ortesis) y lanza el orquestador con --mano-virtual')
     p.add_argument('--pantalla', type=int, default=None, help='con --mano-virtual: pantalla donde abrir la mano (0 = la principal)')
     p.add_argument('--idioma', choices=('es', 'en'), default='es')
+    p.add_argument('--app-web', dest='app_web', nargs='?', const='local', choices=('local', 'red'), default=None,
+                   help='abre app_web.py (solo lectura): local = solo esta laptop; red = tambien el celular y la tablet '
+                        '(en una red propia: cualquiera en la red ve la sesion)')
     p.add_argument('--ignorar-fallas', dest='ignorar_fallas', action='store_true', help='seguir aunque el preflight falle')
     p = sub.add_parser('planb', help='tablero + repeticion de la ultima sesion real', allow_abbrev=False)
     p.add_argument('--velocidad', type=float, default=2.0)

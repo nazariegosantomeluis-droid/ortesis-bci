@@ -79,6 +79,7 @@ python pruebas.py                    # debe decir 81/81 pruebas pasaron
 | `copiloto.py` | Copiloto clínico: preguntas sobre una sesión respondidas con herramientas sobre su CSV, e informe entre sesiones. |
 | `narrador.py` | Narrador para el jurado: proceso aparte que escucha `Estado` y publica una frase por evento relevante en el flujo `Narracion` (Claude, con plantillas de respaldo). |
 | `tablero.py` | Tablero en vivo de 5 paneles, con cuatro semáforos en la cabecera (EEG, órtesis, detector y piloto), el aviso AUTOMATICO de los movimientos ajenos y una línea con el IIC. Con `--flechas`, un sexto panel con la contribución de cada ErrP al cambio de `beta`. |
+| `app_web.py`, `web/` | App web local de **solo lectura**: la pantalla del operador (celular o pantalla grande: estado, semáforos, checkpoints, la órtesis en 3D, el aprendizaje, el resumen de la sesión y el aviso de NO GO) y la del piloto (tablet: solo la señal). Lee el flujo `Estado`; no manda nada a la órtesis. |
 | `ver_flujos.py` | Diagnóstico: qué flujos LSL hay en la red y qué publican. |
 | `memoria.py` | Memoria entre sesiones del mismo piloto: lo que deja una sesión (`--guardar-memoria`) para que la siguiente calibre más corto (`--desde-sesion`). |
 | `estado_sistema.py` | Revisión previa del sistema (casco, flujos LSL, procesos, ACK, laptop, disco, API y git) y la franja en vivo de `tablero.py --estado-sistema`; cada falla con su solución en una línea. |
@@ -460,7 +461,26 @@ Probado con la API simulada (`pruebas.py`, `narrador_jurado`) y, con plantillas,
 
 **Límites.**
 - El tablero solo ve el aviso si ya estaba abierto cuando el orquestador se detuvo (LSL no repite lo que ya pasó).
-- Si no se encuentra el flujo `EEG` (antes de llegar al CP1), **no hay aviso en el tablero**: el error («No encontre el flujo de EEG…», un `RuntimeError`) ocurre al crear `BackendReal`, antes de que existan los flujos de salida del orquestador, y el proceso termina con un traceback en su terminal. No se anuncia como NO GO ni sale con el código 4. Conocido y sin resolver.
+- Si no se encuentra el flujo `EEG` (antes de llegar al CP1): desde el 24 de diciembre se anuncia como **CP1 sin muestras** («revisa que el casco esté encendido… `python ver_flujos.py`») y el proceso sale con 4. Como en ese momento todavía no existen los flujos del orquestador, el aviso sale por un flujo `Estado` propio que espera hasta 3 s a que alguien se conecte (`anunciar_sin_arrancar`). Comprobado en Linux con otro proceso escuchando `Estado`; con el tablero de verdad y en Windows, no.
+- **Sin movimiento visible no se calibra el ErrP** (24 de diciembre). Con `--ortesis-sim`, sin `--mano-virtual` y un EEG que no es del gemelo, el piloto no vería moverse nada, y sin movimiento visible no hay error que notar ni ErrP: es lo que le pasó a P001 (`docs/diagnostico_errp_p001.md`, hipótesis H0). El orquestador se detiene **antes del CP1** (no se gasta tiempo del piloto) con un NO GO anunciado como CP3 que dice qué hacer: conectar la órtesis real (`--ortesis-usb COMx`) o agregar `--mano-virtual` y abrir `mano_virtual.py` frente al piloto. El gemelo marca sus flujos (`config.ORIGEN_LSL` en la descripción del flujo LSL) y no lo frena. `--forzar` no lo salta; `--permitir-sin-estimulo` sí, solo a propósito (por ejemplo, el puente con la placa sintética de BrainFlow). Prueba: `sin_estimulo_visible`.
+
+## App web de la sesión: operador en el celular, piloto en la tablet (`app_web.py`)
+
+Una página web local que dice **qué está pasando en la sesión y en la órtesis**, sin tocar nada. Es para la Expo: el operador se mueve con el celular mientras explica, el jurado ve la pantalla grande y el piloto ve una tablet limpia con la señal, sin la consola del orquestador (que con `--sham` delata el bloque al final).
+
+```bash
+python app_web.py                     # solo en esta laptop: http://127.0.0.1:8765 (operador) y /piloto
+python app_web.py --red               # también el celular y la tablet, en una red PROPIA (imprime las direcciones)
+python demo.py lanzar --plan gemelo --ortesis-sim --app-web red   # todo junto
+python repetir_sesion.py --ultima     # plan B: la app también anima una sesión grabada
+```
+
+- **Operador** (`/`): estado de la máquina, los cinco semáforos, CP1 a CP4 con su texto, **la órtesis en 3D** (antebrazo con el módulo, el nervio de luz de 7 LED que sigue a p′, un testigo rojo que destella con cada ErrP detectado, los cables dorsales y la mano que se cierra con el ángulo ordenado; se gira con el dedo), la gráfica de p′ por paso con la meta, los errores y la perturbación, `beta` ± su desviación, la fiabilidad del detector, el congelamiento y los cambios detectados, y un **resumen de la sesión**: duración, pasos, movimientos automáticos, aciertos recientes del agente contra la sombra (el mismo decoder sin la corrección del ErrP) y el IIC. Si un NO GO detiene la sesión, el aviso grande con qué hacer va arriba de todo.
+- **Piloto** (`/piloto`): solo CERRAR, RELAJA, `+` o AUTOMATICO, con el mismo color, tamaño y fuente para las dos palabras (la regla de `cue.py`), y la fase en una palabra (Calibrando, Sesión, Pausa). Ninguna cifra, ningún bloque, ninguna gráfica: la prueba `app_web` revisa que la vista del piloto no lleve nada de eso.
+- **Solo lectura, por diseño.** El servidor solo contesta `GET` (cualquier otro método recibe 405) y los datos van al navegador por Server-Sent Events, que tienen una sola dirección. Las decisiones siguen donde estaban: las propuestas del co-investigador se aprueban en el tablero o con `copiloto.py --decidir`, y la comparación del control causal se oculta detrás de un botón *Revelar bloques* como en el tablero. Sin dependencias nuevas (biblioteca estándar de Python) y sin internet: three.js r128 va dentro de `web/vendor/` con su licencia MIT.
+- **Lo que no es.** La mano 3D sigue el ángulo que el orquestador **ordena**, no una medida, y llega por la red con un retraso que nadie ha medido: **no sirve de estímulo para el ErrP** (para eso está `mano_virtual.py`, que ancla su inicio al ACK). Por la misma razón la tablet del piloto no la muestra: con la órtesis real serían dos movimientos distintos para una sola orden. Con `--red` cualquiera en esa red ve la sesión: usar una red propia, nunca la del campus.
+
+**Qué se probó y qué no.** La prueba `app_web` revisa el resumen con eventos a mano (aciertos sin excluidos, la regla de que el evento `mano` manda, el NO GO, el sham), que la vista del piloto no lleve cifras ni bloques, el servidor (páginas, JSON, SSE en ~50 ms, 405 a todo lo que no es GET, sin salir de `web/`) y el lector con un flujo `Estado` de verdad. Se corrió contra una sesión del simulador (`orquestador.py sim`) y se vio en Chromium a ancho de escritorio y de celular, en tema claro y oscuro, sin errores en la consola. **No se ha abierto en un celular ni en una tablet de verdad**, ni se ha medido el retraso por Wi-Fi.
 
 ## Mano virtual a pantalla completa (`mano_virtual.py`)
 

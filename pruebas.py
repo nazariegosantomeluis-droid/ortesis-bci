@@ -4058,6 +4058,11 @@ def demo_comandos():
     cmd = demo.comandos('gemelo', a)
     assert cmd['fuente'] == ('cerebro_sintetico.py', []) and 'tablero' not in cmd and 'narrador' not in cmd
     assert cmd['orquestador'] == ('orquestador.py', ['real', '--puerto', 'COM7'])
+    # la app web de solo lectura: apagada por defecto; local o en la red solo si se pide
+    assert 'app' not in cmd
+    for opcion, args in ((['--app-web'], []), (['--app-web', 'red'], ['--red'])):
+        cmd = demo.comandos('gemelo', demo.argumentos(['lanzar', '--plan', 'gemelo', '--ortesis-sim', *opcion]))
+        assert cmd['app'] == ('app_web.py', args), cmd.get('app')
     # la app UnicornLSL es la fuente: no se lanza ningun puente
     a = demo.argumentos(['lanzar', '--plan', 'unicornlsl', '--ortesis-sim', '--eeg-nombre', 'UN-1'])
     cmd = demo.comandos('unicornlsl', a)
@@ -5346,6 +5351,109 @@ def sin_flujo_eeg():
 
 
 @prueba
+def app_web():
+    """app_web.py, el puente de solo lectura del flujo Estado a la web: el resumen (aciertos, mano, NO GO, sham),
+    que la vista del piloto no lleve nada de la sesion, el servidor (paginas, JSON, SSE, 405 a todo lo que no es
+    GET, sin salir de web/) y el lector con un flujo Estado de verdad."""
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+    from pylsl import StreamOutlet
+    import app_web as aw
+    r = aw.Resumen()
+    r.observar({'tipo': 'checkpoint', 'n': 1, 'ok': True, 'texto': 'senal y ortesis'})
+    r.observar({'tipo': 'cue', 'meta': 1})
+    errores = [0, 1, 0, 0, 1, 0, 0, 0, 0, 0]
+    for k, e in enumerate(errores):
+        r.observar({'tipo': 'paso', 'paso': k + 1, 'estado': 'LAZO_ADAPTATIVO', 'meta': 1, 'angulo': 0.1 * k, 'p_prima': 0.6,
+                    'error': e, 'error_sombra': 1, 'beta': 0.2, 'sd_beta': float('nan'), 'excluido': '', 'bloque': 'A',
+                    'detectado': bool(e), 'latencia_ms': 8.0, 'salud': {'eeg': 'VERDE', 'ortesis': 'VERDE'}})
+    r.observar({'tipo': 'paso', 'paso': 11, 'meta': 1, 'angulo': 0.95, 'error': 1, 'error_sombra': 1, 'excluido': 'pausa'})
+    v = r.vista('operador')
+    assert v['estado'] == 'LAZO_ADAPTATIVO' and v['conteo'] == {'pasos': 11, 'ajenos': 0, 'excluidos': 1, 'errp': 2}, v['conteo']
+    assert v['aciertos'] == {'agente': 0.8, 'sombra': 0.0, 'n': 10}, v['aciertos']       # el excluido no cuenta
+    assert v['mano']['angulo'] == 0.95 and v['destello'] == 2 and v['senal']['texto'] == 'CERRAR'
+    json.dumps(v, allow_nan=False)                                     # el NaN de sd_beta no llega como NaN
+    # el evento 'mano' manda: despues, los 'paso' ya no mueven la mano
+    r.observar({'tipo': 'mano', 'angulo': 0.3, 'ms': 250, 'seq': 40})
+    r.observar({'tipo': 'paso', 'paso': 12, 'angulo': 0.9, 'error': 0, 'error_sombra': 0, 'excluido': ''})
+    assert r.vista('operador')['mano']['angulo'] == 0.3
+    r.observar({'tipo': 'aviso_ajeno', 'meta': 1})
+    assert r.vista('piloto')['automatico'] and r.vista('operador')['automatico']
+    r.observar({'tipo': 'bloque_sham', 'letra': 'B', 'nombre': 'sham', 'pasos': 80})
+    r.observar({'tipo': 'sham', 'orden': ['sham', 'real'], 'dif': 0.18, 'real': {'agente': 0.3, 'pasos': 25}})
+    r.observar({'tipo': 'detenida', 'n': 3, 'titulo': 'Sesion detenida en CP3', 'motivo': 'ErrP: BA 0.6', 'que_hacer': ['a', 'b']})
+    pil = r.vista('piloto')
+    assert set(pil) == {'rol', 'version', 'fase', 'senal', 'automatico', 'conectado'}, pil
+    assert pil['fase'] == 'Pausa' and pil['senal'] == 'CERRAR'
+    texto_piloto = json.dumps(pil)
+    for prohibido in ('sham', 'real', 'bloque', 'beta', 'error', 'CP3', 'BA'):   # nada que delate el bloque ni cifras
+        assert prohibido not in texto_piloto, (prohibido, texto_piloto)
+    op = r.vista('operador')
+    assert op['detenida']['que_hacer'] == ['a', 'b'] and op['bloque']['letra'] == 'B' and op['sham']['dif'] == 0.18
+    r.observar('no es un dict')
+    r.observar({'tipo': 'desconocido', 'x': 1})
+    # el servidor: puerto libre, solo esta laptop
+    r2 = aw.Resumen()
+    s = aw.servidor(r2, '127.0.0.1', 0)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    base = f'http://127.0.0.1:{s.server_address[1]}'
+    try:
+        for ruta, marca in (('/', b'Consola ortesis-bci'), ('/piloto', b'Pantalla del piloto'), ('/static/mano3d.js', b'Ortesis3D'),
+                            ('/static/vendor/three.min.js', b'THREE')):
+            with urllib.request.urlopen(base + ruta, timeout=5) as resp:
+                assert resp.status == 200 and marca in resp.read(), ruta
+        with urllib.request.urlopen(base + '/estado?rol=piloto', timeout=5) as resp:
+            assert json.loads(resp.read())['rol'] == 'piloto'
+        for ruta, codigo, metodo in (('/static/../config.py', 404, 'GET'), ('/static/%2e%2e/config.py', 404, 'GET'),
+                                     ('/estado?rol=jefe', 400, 'GET'), ('/', 405, 'POST'), ('/eventos', 405, 'PUT'),
+                                     ('/', 405, 'DELETE')):
+            try:
+                urllib.request.urlopen(urllib.request.Request(base + ruta, method=metodo, data=b'x' if metodo != 'GET' else None), timeout=5)
+                raise AssertionError(f'{metodo} {ruta} contesto 200')
+            except urllib.error.HTTPError as e:
+                assert e.code == codigo, (metodo, ruta, e.code)
+        # SSE: la vista llega al conectarse y otra vez en cuanto cambia
+        resp = urllib.request.urlopen(base + '/eventos?rol=operador', timeout=5)
+
+        def leer_evento():
+            while True:
+                linea = resp.readline()
+                if linea.startswith(b'data: '):
+                    return json.loads(linea[6:])
+        primera = leer_evento()
+        t0 = time.monotonic()
+        r2.observar({'tipo': 'cue', 'meta': -1})
+        segunda = leer_evento()
+        demora = time.monotonic() - t0
+        assert segunda['version'] > primera['version'] and segunda['senal']['texto'] == 'RELAJA' and demora < 0.5, demora
+        resp.close()
+    finally:
+        s.shutdown()
+        s.server_close()
+    # el lector con un flujo Estado de verdad: lo encuentra y reinicia el resumen al llegar otra sesion
+    r3 = aw.Resumen()
+    lector = aw.Lector(r3).iniciar()
+    salida = StreamOutlet(config.crear_info('Estado'))
+    try:
+        t_fin = time.monotonic() + 10
+        while time.monotonic() < t_fin and r3.estado != 'CAL_MI':
+            salida.push_sample([json.dumps({'tipo': 'salud', 'estado': 'CAL_MI', 'colores': {'eeg': 'VERDE'}})])
+            time.sleep(0.2)
+        assert r3.estado == 'CAL_MI' and r3.fuentes >= 1, (r3.estado, r3.fuentes)
+        otra = StreamOutlet(config.crear_info('Estado'))
+        t_fin = time.monotonic() + 10
+        while time.monotonic() < t_fin and r3.estado != 'IMPEDANCIAS':
+            otra.push_sample([json.dumps({'tipo': 'salud', 'estado': 'IMPEDANCIAS', 'colores': {}})])
+            time.sleep(0.2)
+        assert r3.estado == 'IMPEDANCIAS', r3.estado
+    finally:
+        lector.detener()
+    return f'resumen, piloto sin cifras ni bloques, solo GET (405 al resto), SSE en {demora * 1000:.0f} ms, lector con LSL'
+
+
+@prueba
 def detencion_texto():
     """detencion.py: que dice la parada de cada CP (el arbol de docs/DOMINGO.md, seccion 5), con los numeros que decidieron el NO GO."""
     import json
@@ -5955,7 +6063,7 @@ RAPIDAS = ['contrato', 'vigilante', 'semaforo_piloto', 'retroceso', 'agente_basi
            'paso_sin_movimiento',
            'iic_estimador', 'gemelo_embodiment',
            'orquestador_ajenos', 'cuestionario', 'deriva_reloj', 'plan_caos', 'caos_sim',
-           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
+           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'app_web', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
            'detector_umbral_anidado', 'decoder_preentrenado', 'intervalo_por_ensayos', 'senal_valida', 'ortesis_sin_ack',
            'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'telemetria_usb_en_movimiento', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
            'estado_sistema', 'memoria_sesiones',

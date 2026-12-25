@@ -1,0 +1,47 @@
+/* App web local de ortesis-bci (app_web.py). Archivos en ASCII: los acentos van como entidades HTML.
+   Concepto: consola de banco de laboratorio. Un papel frio con tinta verde-gris, el azul de la ortesis como unico
+   acento y los colores del semaforo solo para el estado (nunca de adorno). Sin fuentes de internet: la Expo puede
+   no tener red. */
+:root {
+  --fondo: #eef2f0;
+  --superficie: #ffffff;
+  --hundido: #e3e9e6;
+  --tinta: #1b2420;
+  --tenue: #5b6a63;
+  --linea: #ccd6d1;
+  --acento: #1d6f8c;
+  --acento-suave: #d4e7ee;
+  --verde: #2f8a55;
+  --ambar: #b97c0c;
+  --rojo: #b8382c;
+  --gris: #8b9792;
+  --sombra: 0 1px 2px rgba(27, 36, 32, .08);
+  --texto: "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --datos: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --fondo: #101614; --superficie: #18201d; --hundido: #222c28; --tinta: #e2eae6; --tenue: #93a29b;
+    --linea: #2d3934; --acento: #5fb2cf; --acento-suave: #1d3a45; --verde: #4fbf7d; --ambar: #e0a43a;
+    --rojo: #e06a5c; --gris: #74827c; --sombra: none; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --fondo: #101614; --superficie: #18201d; --hundido: #222c28; --tinta: #e2eae6; --tenue: #93a29b;
+  --linea: #2d3934; --acento: #5fb2cf; --acento-suave: #1d3a45; --verde: #4fbf7d; --ambar: #e0a43a;
+  --rojo: #e06a5c; --gris: #74827c; --sombra: none; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--fondo); color: var(--tinta); font: 15px/1.45 var(--texto);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+h1, h2, h3 { margin: 0; text-wrap: balance; }
+.etiqueta { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--tenue); font-weight: 600; }
+.datos { font-family: var(--datos); font-variant-numeric: tabular-nums; }
+button { font: inherit; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }
+.oculto { display: none !important; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

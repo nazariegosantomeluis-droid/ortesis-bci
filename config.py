@@ -518,3 +518,23 @@ SUFIJO_MEMORIA = '_memoria.pkl'
 MEMORIA_ENSAYOS_MI = 12                 # en lugar de los 36 a 60 de la calibracion completa
 MEMORIA_EPOCAS_ERRP = 40                # en lugar de 120
 MEMORIA_PESO_NUEVO = 3.0                # cada ensayo de hoy pesa como 3 de la sesion previa
+
+# ============================ App web local (app_web.py, apagada por defecto) ============================
+# Un puente de SOLO LECTURA del flujo Estado a paginas web en la red local: operador (celular) y piloto (tablet).
+# No manda nada a la ortesis ni al orquestador: el servidor solo contesta GET y el flujo de vuelta es SSE
+# (una sola direccion). Escucha en 127.0.0.1; con --red, en toda la red local (los datos de la sesion se ven
+# desde cualquier equipo de esa red: usar una red propia, nunca la del campus).
+APP_WEB = {
+    'puerto': 8765,
+    'max_hz': 20,                 # a lo mas tantas vistas por segundo por cliente (los pasos llegan a ~1.8 Hz)
+    'serie_pasos': 60,            # pasos que guarda la grafica del operador
+    'ventana_aciertos': 20,       # pasos (sin excluidos) del acierto reciente agente / sombra
+    'sin_datos_s': 5.0,           # sin eventos en este tiempo, la vista dice que el orquestador no publica
+    'latido_s': 15.0,             # SSE: un comentario cada tanto para que el celular no cierre la conexion
+    'buscar_flujos_s': 2.0,       # cada cuanto busca flujos Estado nuevos (cada sesion crea el suyo)
+}
+FASES_PILOTO = {                  # lo unico que la pantalla del piloto dice del estado: sin cifras ni bloques
+    'IMPEDANCIAS': 'Preparando', 'CAL_MI': 'Calibrando', 'CAL_ERRP': 'Calibrando',
+    'LAZO_ESTATICO': 'Sesion', 'LAZO_ADAPTATIVO': 'Sesion', 'APRENDIZAJE_CONGELADO': 'Sesion', 'PERTURBACION': 'Sesion',
+    'PAUSA_SEGURA': 'Pausa', 'EVALUACION': 'Terminado',
+}

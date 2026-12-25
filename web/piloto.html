@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Pantalla del piloto</title>
+<style>
+  /* La pantalla del piloto: solo la senal. Mismo color, tamano y fuente para las dos palabras (la regla de cue.py:
+     en el casco real la potencia posterior de "cerrar" salio mas alta cuando la senal era roja contra azul). Fondo
+     fijo en los dos temas: no debe cambiar con la configuracion del dispositivo. */
+  :root { --fondo: #d9dcda; --tinta: #222222; --tenue: #6b716e; color-scheme: light; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--fondo); color: var(--tinta); display: grid; grid-template-rows: 1fr auto; overflow: hidden;
+         padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+         font-family: Consolas, "Courier New", monospace; }
+  .senal { align-self: center; justify-self: center; font-weight: bold; letter-spacing: .08em;
+           font-size: clamp(48px, 16vmin, 160px); user-select: none; }
+  .pie { display: flex; justify-content: space-between; gap: 16px; padding-block: 10px max(14px, env(safe-area-inset-bottom, 0px));
+         color: var(--tenue); font-size: 15px; }
+  .boton { font: inherit; border: 1px solid var(--tenue); background: transparent; color: var(--tenue); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="senal" id="senal" aria-live="polite">+</div>
+<div class="pie"><span id="fase">Conectando&hellip;</span><button class="boton" id="completa" type="button">Pantalla completa</button></div>
+<script src="/static/comun.js"></script>
+<script>
+(function () {
+  'use strict';
+  var W = window.OrtesisWeb, senal = document.getElementById('senal'), fase = document.getElementById('fase');
+  W.conectar('piloto', function (v) {
+    W.texto(senal, v.automatico ? 'AUTOMATICO' : (v.senal || '+'));
+    var acentos = { 'Sesion': 'Sesi\u00f3n' };
+    W.texto(fase, v.conectado ? (acentos[v.fase] || v.fase) : 'En espera');
+  }, function (ok) { if (!ok) W.texto(fase, 'Sin conexi\u00f3n'); });
+  document.getElementById('completa').addEventListener('click', function () {
+    var el = document.documentElement;
+    if (el.requestFullscreen) el.requestFullscreen().catch(function () {});
+  });
+  W.mantenerDespierta();
+})();
+</script>
+</body>
+</html>

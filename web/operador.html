@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Consola ortesis-bci</title>
+<link rel="stylesheet" href="/static/estilo.css">
+<style>
+  /* Layout: en el celular una sola columna (lo urgente arriba); en pantalla ancha, la ortesis a la izquierda y
+     el estado a la derecha. */
+  body { padding-block: 12px 32px; }
+  .barra { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--fondo);
+           display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding-block: 8px 10px;
+           border-bottom: 1px solid var(--linea); }
+  body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--fondo); }
+  .marca { font-weight: 700; letter-spacing: .02em; font-size: 16px; }
+  .marca span { color: var(--acento); }
+  .pildora { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px;
+             background: var(--hundido); font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .punto { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--gris); flex: none; }
+  .punto.VERDE { background: var(--verde); } .punto.AMARILLO { background: var(--ambar); } .punto.ROJO { background: var(--rojo); }
+  .punto.CALENTANDO { background: var(--gris); }
+  .barra .derecha { margin-left: auto; color: var(--tenue); font-size: 13px; }
+
+  .rejilla { display: grid; gap: 14px; margin-top: 14px; grid-template-columns: minmax(0, 1fr); }
+  @media (min-width: 900px) { .rejilla { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: start; } }
+  .columna { display: grid; gap: 14px; min-width: 0; }
+  .tarjeta { background: var(--superficie); border: 1px solid var(--linea); border-radius: 10px; padding: 14px 16px;
+             box-shadow: var(--sombra); min-width: 0; }
+  .tarjeta > header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .tarjeta h2 { font-size: 15px; }
+  .nota { color: var(--tenue); font-size: 12.5px; margin: 8px 0 0; max-width: 65ch; }
+
+  .alto { background: var(--rojo); color: #fff; border-radius: 10px; padding: 16px 18px; margin-top: 14px; }
+  .alto h2 { font-size: 22px; }
+  .alto p { margin: 6px 0 10px; font-size: 15px; }
+  .alto ol { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+
+  .visor { position: relative; aspect-ratio: 16 / 10; max-width: 100%; background: var(--hundido); border-radius: 8px; overflow: hidden; }
+  .visor canvas { display: block; cursor: grab; }
+  .senal { position: absolute; left: 12px; top: 10px; font-family: var(--datos); font-weight: 700; font-size: 18px;
+           letter-spacing: .06em; background: var(--superficie); padding: 3px 10px; border-radius: 6px; }
+  .senal.auto { color: var(--acento); }
+  .lecturas { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+  @media (max-width: 520px) { .lecturas { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .lectura b { display: block; font-family: var(--datos); font-variant-numeric: tabular-nums; font-size: 20px; font-weight: 600; }
+  .barra-cierre { height: 6px; border-radius: 3px; background: var(--hundido); margin-top: 4px; overflow: hidden; }
+  .barra-cierre i { display: block; height: 100%; background: var(--acento); width: 0; }
+
+  .semaforos { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+  @media (max-width: 420px) { .semaforos { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  .semaforo { background: var(--hundido); border-radius: 8px; padding: 8px 6px; text-align: center; font-size: 12.5px; }
+  .semaforo .punto { display: block; margin: 0 auto 5px; width: 14px; height: 14px; }
+  .semaforo small { display: block; color: var(--tenue); font-size: 11px; }
+
+  .cps { display: grid; gap: 6px; }
+  .cp { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 10px; align-items: center; font-size: 13.5px; }
+  .cp .n { font-family: var(--datos); font-weight: 700; }
+  .cp .veredicto { font-weight: 700; font-size: 12px; padding: 2px 8px; border-radius: 4px; background: var(--hundido); color: var(--tenue); }
+  .cp .veredicto.go { background: color-mix(in srgb, var(--verde) 18%, transparent); color: var(--verde); }
+  .cp .veredicto.nogo { background: color-mix(in srgb, var(--rojo) 18%, transparent); color: var(--rojo); }
+  .cp .texto { overflow-wrap: anywhere; color: var(--tenue); }
+
+  .grafica { width: 100%; height: auto; display: block; }
+  .grafica text { fill: var(--tenue); font: 11px var(--datos); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .chip { font-size: 12.5px; padding: 3px 9px; border-radius: 999px; background: var(--hundido); }
+  .chip.alerta { background: color-mix(in srgb, var(--ambar) 22%, transparent); color: var(--ambar); font-weight: 600; }
+
+  .cifras { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 14px; }
+  .cifra b { display: block; font-family: var(--datos); font-variant-numeric: tabular-nums; font-size: 22px; font-weight: 600; }
+  .comparar { display: grid; gap: 6px; margin-top: 8px; }
+  .comparar .fila { display: grid; grid-template-columns: 70px minmax(0, 1fr) 52px; gap: 8px; align-items: center; font-size: 13px; }
+  .comparar .pista { height: 10px; background: var(--hundido); border-radius: 5px; overflow: hidden; }
+  .comparar .pista i { display: block; height: 100%; background: var(--acento); }
+  .comparar .fila.sombra .pista i { background: var(--gris); }
+
+  .boton { border: 1px solid var(--linea); background: var(--hundido); color: var(--tinta); padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+  dl.prop { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13.5px; }
+  dl.prop dt { color: var(--tenue); } dl.prop dd { margin: 0; overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<div class="barra" role="banner">
+  <div class="marca">ortesis<span>-bci</span></div>
+  <span class="pildora" title="Estado de la m&aacute;quina de estados del orquestador"><span class="punto" id="p-estado"></span><span id="t-estado" class="datos">sin sesi&oacute;n</span></span>
+  <span class="pildora oculto" id="bloque"></span>
+  <span class="derecha" id="conexion">conectando&hellip;</span>
+</div>
+
+<section class="alto oculto" id="alto" role="alert" aria-live="assertive">
+  <h2 id="alto-titulo"></h2>
+  <p id="alto-motivo"></p>
+  <div class="etiqueta" style="color:#fff;opacity:.85">Qu&eacute; hacer</div>
+  <ol id="alto-pasos"></ol>
+</section>
+
+<main class="rejilla">
+  <div class="columna">
+    <section class="tarjeta" aria-labelledby="h-ortesis">
+      <header><h2 id="h-ortesis">La &oacute;rtesis</h2><span class="etiqueta">orden del orquestador</span></header>
+      <div class="visor" id="visor"><div class="senal" id="senal">+</div></div>
+      <div class="lecturas">
+        <div class="lectura"><span class="etiqueta">Cierre</span><b id="l-cierre">&mdash;</b><div class="barra-cierre"><i id="b-cierre"></i></div></div>
+        <div class="lectura"><span class="etiqueta">p&prime; (decoder)</span><b id="l-p">&mdash;</b></div>
+        <div class="lectura"><span class="etiqueta">ACK</span><b id="l-ack">&mdash;</b></div>
+        <div class="lectura"><span class="etiqueta">ErrP detectados</span><b id="l-errp">0</b></div>
+      </div>
+      <p class="nota">La mano 3D sigue el &aacute;ngulo que el orquestador <em>ordena</em>, no una medida, y llega por la red con un retraso que nadie mide: no sirve de est&iacute;mulo para el ErrP. Arr&aacute;strala para girarla. El LED rojo destella con cada ErrP detectado; los azules son el nervio de luz (p&prime;).</p>
+    </section>
+
+    <section class="tarjeta" aria-labelledby="h-aprende">
+      <header><h2 id="h-aprende">Aprendizaje del agente</h2><span class="etiqueta" id="aprende-n">&uacute;ltimos pasos</span></header>
+      <svg class="grafica" id="grafica" viewBox="0 0 600 170" role="img" aria-label="p prima por paso, con la meta y los errores"></svg>
+      <div class="chips" id="chips"></div>
+      <p class="nota">L&iacute;nea: p&prime; de cada paso (0 = relajar, 1 = cerrar). Franja: la meta. Marcas rojas: pasos que fueron hacia el lado equivocado. Zona sombreada: decoder perturbado a prop&oacute;sito.</p>
+    </section>
+  </div>
+
+  <div class="columna">
+    <section class="tarjeta" aria-labelledby="h-salud">
+      <header><h2 id="h-salud">Sem&aacute;foros</h2><span class="etiqueta" id="salud-motivo"></span></header>
+      <div class="semaforos" id="semaforos"></div>
+    </section>
+
+    <section class="tarjeta" aria-labelledby="h-cp">
+      <header><h2 id="h-cp">Checkpoints</h2><span class="etiqueta">go / no go</span></header>
+      <div class="cps" id="cps"></div>
+    </section>
+
+    <section class="tarjeta" aria-labelledby="h-sesion">
+      <header><h2 id="h-sesion">Resumen de la sesi&oacute;n</h2><span class="etiqueta">exploratorio</span></header>
+      <div class="cifras">
+        <div class="cifra"><span class="etiqueta">Duraci&oacute;n</span><b id="c-dur">&mdash;</b></div>
+        <div class="cifra"><span class="etiqueta">Pasos</span><b id="c-pasos">0</b></div>
+        <div class="cifra"><span class="etiqueta">Autom&aacute;ticos</span><b id="c-ajenos">0</b></div>
+      </div>
+      <div class="comparar" id="comparar">
+        <div class="fila"><span>Agente</span><div class="pista"><i id="a-agente"></i></div><span class="datos" id="v-agente">&mdash;</span></div>
+        <div class="fila sombra"><span>Sin corregir</span><div class="pista"><i id="a-sombra"></i></div><span class="datos" id="v-sombra">&mdash;</span></div>
+      </div>
+      <p class="nota" id="nota-aciertos">Aciertos de los &uacute;ltimos pasos (sin los excluidos): el agente contra la sombra, el mismo decoder sin la correcci&oacute;n del ErrP. Son cifras de esta sesi&oacute;n, no una evaluaci&oacute;n cl&iacute;nica.</p>
+      <p class="nota oculto" id="iic"></p>
+    </section>
+
+    <section class="tarjeta oculto" id="t-sham" aria-labelledby="h-sham">
+      <header><h2 id="h-sham">Control causal</h2><button class="boton" id="revelar" type="button">Revelar bloques</button></header>
+      <p class="nota" id="sham-ciego">La comparaci&oacute;n ya lleg&oacute;. Rev&eacute;lala solo cuando el piloto no est&eacute; viendo esta pantalla.</p>
+      <div class="oculto" id="sham-datos"></div>
+    </section>
+
+    <section class="tarjeta oculto" id="t-prop" aria-labelledby="h-prop">
+      <header><h2 id="h-prop">Propuesta del co-investigador</h2><span class="etiqueta" id="prop-estado"></span></header>
+      <dl class="prop" id="prop"></dl>
+      <p class="nota">Esta p&aacute;gina solo muestra. Se aprueba o se rechaza en el tablero o con <span class="datos">copiloto.py --decidir</span>.</p>
+    </section>
+  </div>
+</main>
+
+<script src="/static/vendor/three.min.js"></script>
+<script src="/static/comun.js"></script>
+<script src="/static/mano3d.js"></script>
+<script>
+(function () {
+  'use strict';
+  var W = window.OrtesisWeb, $ = function (id) { return document.getElementById(id); };
+  var NOMBRES = { eeg: 'EEG', ortesis: '\u00d3rtesis', reloj: 'Reloj', detector: 'Detector', piloto: 'Piloto' };
+  var CPS = { 1: 'Se\u00f1al y \u00f3rtesis', 2: 'Decoder de MI', 3: 'Detector de ErrP', 4: 'Recuperaci\u00f3n' };
+  var mano = null, ultimaOrden = -1, ultimoDestello = 0, revelado = false, vista = null;
+  try { mano = window.THREE ? window.Ortesis3D.crear($('visor')) : null; } catch (e) { mano = null; }
+
+  function porcentaje(x) { return (x === null || x === undefined) ? '\u2014' : Math.round(x * 100) + ' %'; }
+  function duracion(s) { if (s === null || s === undefined) return '\u2014'; var m = Math.floor(s / 60); return m + ':' + String(s % 60).padStart(2, '0'); }
+
+  function semaforos(v) {
+    var caja = $('semaforos'); caja.textContent = '';
+    (v.salud.length ? v.salud : Object.keys(NOMBRES).map(function (s) { return { subsistema: s, color: null }; })).forEach(function (s) {
+      var d = document.createElement('div'); d.className = 'semaforo';
+      var p = document.createElement('span'); p.className = 'punto ' + (s.color || ''); d.appendChild(p);
+      d.appendChild(document.createTextNode(NOMBRES[s.subsistema] || s.subsistema));
+      var c = document.createElement('small'); c.textContent = s.color ? s.color.toLowerCase() : 'sin dato'; d.appendChild(c);
+      caja.appendChild(d);
+    });
+    W.texto($('salud-motivo'), v.salud_motivo || '');
+  }
+
+  function checkpoints(v) {
+    var caja = $('cps'); caja.textContent = '';
+    var porN = {}; v.checkpoints.forEach(function (c) { porN[c.n] = c; });
+    [1, 2, 3, 4].forEach(function (n) {
+      var c = porN[n], f = document.createElement('div'); f.className = 'cp';
+      var a = document.createElement('span'); a.className = 'n'; a.textContent = 'CP' + n; f.appendChild(a);
+      var t = document.createElement('span'); t.className = 'texto'; t.textContent = c ? c.texto : CPS[n]; f.appendChild(t);
+      var r = document.createElement('span'); r.className = 'veredicto' + (c ? (c.ok ? ' go' : ' nogo') : '');
+      r.textContent = c ? (c.ok ? 'GO' : 'NO GO') : 'pendiente'; f.appendChild(r);
+      caja.appendChild(f);
+    });
+  }
+
+  function grafica(serie) {
+    var svg = $('grafica'), W0 = 600, H = 170, x0 = 30, x1 = 592, y0 = 10, y1 = 150, n = Math.max(serie.length, 2);
+    var y = function (p) { return y1 - p * (y1 - y0); }, x = function (i) { return x0 + i * (x1 - x0) / (n - 1); };
+    var s = '<line x1="' + x0 + '" x2="' + x1 + '" y1="' + y(0.5) + '" y2="' + y(0.5) + '" stroke="var(--linea)" stroke-dasharray="4 4"/>';
+    s += '<text x="0" y="' + (y(1) + 4) + '">1</text><text x="0" y="' + (y(0.5) + 4) + '">.5</text><text x="0" y="' + (y(0) + 4) + '">0</text>';
+    var anchoPaso = (x1 - x0) / (n - 1);
+    serie.forEach(function (p, i) {
+      if (p.perturbado) s += '<rect x="' + (x(i) - anchoPaso / 2) + '" y="' + y0 + '" width="' + anchoPaso + '" height="' + (y1 - y0) + '" fill="var(--hundido)"/>';
+      if (p.meta !== null && p.meta !== undefined) {
+        var ym = p.meta > 0 ? y(1) : y(0.08);
+        s += '<rect x="' + (x(i) - anchoPaso / 2) + '" y="' + ym + '" width="' + anchoPaso + '" height="' + (y(0.92) - y(1)) + '" fill="var(--acento-suave)"/>';
+      }
+    });
+    var pts = serie.map(function (p, i) { return p.p === null ? null : x(i).toFixed(1) + ',' + y(p.p).toFixed(1); }).filter(Boolean);
+    if (pts.length > 1) s += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="var(--acento)" stroke-width="2" stroke-linejoin="round"/>';
+    serie.forEach(function (p, i) {
+      if (p.p === null) return;
+      if (p.error === 1 && !p.excluido) s += '<line x1="' + x(i) + '" x2="' + x(i) + '" y1="' + (y1 + 4) + '" y2="' + (y1 + 16) + '" stroke="var(--rojo)" stroke-width="2"/>';
+    });
+    if (pts.length) { var u = pts[pts.length - 1].split(','); s += '<circle cx="' + u[0] + '" cy="' + u[1] + '" r="3.5" fill="var(--acento)"/>'; }
+    if (!serie.length) s += '<text x="' + (W0 / 2 - 90) + '" y="' + (H / 2) + '">a&uacute;n no hay pasos del lazo</text>';
+    svg.innerHTML = s;
+    W.texto($('aprende-n'), serie.length ? '\u00faltimos ' + serie.length + ' pasos' : '\u00faltimos pasos');
+  }
+
+  function chips(v) {
+    var caja = $('chips'); caja.textContent = '';
+    var p = v.paso; if (!p) return;
+    var lista = [['beta ' + W.numero(p.beta, 2) + ' \u00b1 ' + W.numero(p.sd_beta, 2), false],
+                 ['fiabilidad ' + W.numero(p.fiabilidad, 2), false]];
+    if (p.congelado) lista.push(['aprendizaje congelado', true]);
+    if (p.cambio) lista.push(['cambio detectado: ' + p.cambio, true]);
+    if (p.perturbado) lista.push(['perturbaci\u00f3n activa', true]);
+    if (p.excluido) lista.push(['paso excluido: ' + p.excluido, true]);
+    lista.forEach(function (c) { var s = document.createElement('span'); s.className = 'chip' + (c[1] ? ' alerta' : ''); s.textContent = c[0]; caja.appendChild(s); });
+  }
+
+  function sham(v) {
+    var t = $('t-sham');
+    t.classList.toggle('oculto', !v.sham);
+    if (!v.sham) return;
+    $('sham-datos').classList.toggle('oculto', !revelado);
+    $('sham-ciego').classList.toggle('oculto', revelado);
+    $('revelar').classList.toggle('oculto', revelado);
+    if (!revelado) return;
+    var s = v.sham, d = $('sham-datos'); d.textContent = '';
+    (s.orden || []).forEach(function (nombre) {
+      var r = s[nombre], p = document.createElement('p'); p.className = 'nota';
+      p.textContent = 'Bloque ' + nombre + ': ' + (r ? ('error tras perturbar ' + W.numero(r.agente, 2) + ', ' +
+        (r.pasos ? 'se recuper\u00f3 en ' + r.pasos + ' pasos' : 'no se recuper\u00f3')) : 'sin perturbaci\u00f3n medida');
+      d.appendChild(p);
+    });
+    if (s.dif !== null && s.dif !== undefined) {
+      var q = document.createElement('p'); q.className = 'nota';
+      q.textContent = 'sham \u2212 real: ' + W.numero(s.dif, 2) + (s.ic_dif ? ' [' + W.numero(s.ic_dif[0], 2) + ', ' + W.numero(s.ic_dif[1], 2) + ']' : '') + ' (una sola sesi\u00f3n)';
+      d.appendChild(q);
+    }
+  }
+
+  function propuesta(v) {
+    $('t-prop').classList.toggle('oculto', !v.propuesta);
+    if (!v.propuesta) return;
+    var p = v.propuesta, dl = $('prop'); dl.textContent = '';
+    [['Acci\u00f3n', p.accion], ['Par\u00e1metro', p.parametro], ['Valor', p.valor], ['Por qu\u00e9', p.justificacion], ['Origen', p.origen]].forEach(function (f) {
+      if (f[1] === null || f[1] === undefined || f[1] === '') return;
+      var dt = document.createElement('dt'); dt.textContent = f[0]; var dd = document.createElement('dd'); dd.textContent = String(f[1]);
+      dl.appendChild(dt); dl.appendChild(dd);
+    });
+    var dec = v.decision && v.decision.id === p.id ? v.decision.decision : (p.valida ? 'esperando decisi\u00f3n' : 'no v\u00e1lida');
+    W.texto($('prop-estado'), dec);
+  }
+
+  function pintar(v) {
+    vista = v;
+    W.texto($('t-estado'), v.estado || 'sin sesi\u00f3n');
+    var peor = v.salud.some(function (s) { return s.color === 'ROJO'; }) ? 'ROJO' : v.salud.some(function (s) { return s.color === 'AMARILLO'; }) ? 'AMARILLO' : (v.estado ? 'VERDE' : '');
+    $('p-estado').className = 'punto ' + (v.detenida ? 'ROJO' : peor);
+    var b = $('bloque'); b.classList.toggle('oculto', !v.bloque); if (v.bloque) W.texto(b, 'Bloque ' + v.bloque.letra);
+    var con = !v.conectado ? 'sin flujo Estado (\u00bfcorre el orquestador?)' : v.callado ? 'sin eventos hace ' + Math.round(v.edad_s) + ' s' : 'en vivo';
+    W.texto($('conexion'), con);
+
+    $('alto').classList.toggle('oculto', !v.detenida);
+    if (v.detenida) {
+      W.texto($('alto-titulo'), v.detenida.titulo || 'Sesi\u00f3n detenida'); W.texto($('alto-motivo'), v.detenida.motivo || '');
+      var ol = $('alto-pasos'); ol.textContent = '';
+      v.detenida.que_hacer.forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ol.appendChild(li); });
+    }
+
+    var sen = $('senal');
+    sen.classList.toggle('auto', !!v.automatico);
+    W.texto(sen, v.automatico ? 'AUTOM\u00c1TICO' : (v.senal ? v.senal.texto : '+'));
+    if (mano) {
+      if (v.mano.ordenes !== ultimaOrden) { mano.ir(v.mano.angulo, v.mano.ms); ultimaOrden = v.mano.ordenes; }
+      if (v.paso) mano.nervio(v.paso.p_prima);
+      if (v.destello !== ultimoDestello) { if (ultimoDestello) mano.destello(); ultimoDestello = v.destello; }
+    }
+    W.texto($('l-p'), v.paso ? W.numero(v.paso.p_prima, 2) : '\u2014');
+    W.texto($('l-ack'), v.paso && v.paso.latencia_ms !== null ? Math.round(v.paso.latencia_ms) + ' ms' : '\u2014');
+    W.texto($('l-errp'), String(v.conteo.errp));
+
+    semaforos(v); checkpoints(v); grafica(v.serie); chips(v);
+    W.texto($('c-dur'), duracion(v.duracion_s)); W.texto($('c-pasos'), String(v.conteo.pasos)); W.texto($('c-ajenos'), String(v.conteo.ajenos));
+    var a = v.aciertos;
+    $('a-agente').style.width = a ? (a.agente * 100) + '%' : '0'; $('a-sombra').style.width = a && a.sombra !== null ? (a.sombra * 100) + '%' : '0';
+    W.texto($('v-agente'), a ? porcentaje(a.agente) : '\u2014'); W.texto($('v-sombra'), a ? porcentaje(a.sombra) : '\u2014');
+    var iic = $('iic'); iic.classList.toggle('oculto', v.iic === null);
+    if (v.iic !== null) W.texto(iic, '\u00cdndice de incorporaci\u00f3n (IIC, exploratorio): ' + W.numero(v.iic, 2));
+    sham(v); propuesta(v);
+  }
+  // el cierre y la barra se leen de la animacion, no de la vista: siguen a la mano cuadro a cuadro
+  function reloj() {
+    if (mano && vista) { var c = mano.cierre(); W.texto($('l-cierre'), Math.round(c * 100) + ' %'); $('b-cierre').style.width = (c * 100) + '%'; }
+    else if (vista) { W.texto($('l-cierre'), porcentaje(vista.mano.angulo)); $('b-cierre').style.width = (vista.mano.angulo * 100) + '%'; }
+    requestAnimationFrame(reloj);
+  }
+  requestAnimationFrame(reloj);
+  $('revelar').addEventListener('click', function () { revelado = true; if (vista) sham(vista); });
+  W.conectar('operador', pintar, function (ok) { if (!ok) W.texto($('conexion'), 'sin conexi\u00f3n con la laptop'); });
+  W.mantenerDespierta();
+})();
+</script>
+</body>
+</html>
