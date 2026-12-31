@@ -1284,7 +1284,55 @@ def _potencia_theta(X, fs=250, pre=-config.EPOCA_ERRP[0]):
     return np.log(np.mean(tramo ** 2, axis=2) + 1e-6)
 
 
-VISTAS_ERRP = {'dos': ('temporal', 'geometrica'), 'tres': ('temporal', 'geometrica', 'theta')}
+class BeamformerFisher:
+    """Vista de referencia del ErrP ("beamformer"): para cada ventana de 50 ms (solapadas cada 25 ms, de
+    150 a 650 ms) un filtro espacial w = (Sw + encogimiento)^-1 (m_error - m_correcto) sobre las medias por
+    canal de esa ventana, y el rasgo es la salida del filtro. Es el filtro lineal que mejor separa las dos
+    clases en cada ventana (criterio de Fisher); despues va un LDA con encogimiento. Lo que recomienda la
+    comparacion de 11 conjuntos de ErrP (Yasemin et al. 2023): implementacion propia, con la covarianza
+    dentro de clase encogida (Ledoit-Wolf) para que aguante con 120 epocas."""
+
+    def __init__(self, fs=250, inicio=0.15, fin=0.65, ancho=0.05, paso=0.025, pre=None):
+        self.fs, self.inicio, self.fin, self.ancho, self.paso = fs, inicio, fin, ancho, paso
+        self.pre = -config.EPOCA_ERRP[0] if pre is None else pre
+
+    def get_params(self, deep=True):
+        return {k: getattr(self, k) for k in ('fs', 'inicio', 'fin', 'ancho', 'paso', 'pre')}
+
+    def set_params(self, **k):
+        for c, v in k.items():
+            setattr(self, c, v)
+        return self
+
+    def _ventanas(self, X):
+        f = self.fs
+        cortes = [(int((self.pre + t) * f), int((self.pre + t + self.ancho) * f))
+                  for t in np.arange(self.inicio, self.fin - self.ancho + 1e-9, self.paso)]
+        return np.stack([X[:, :, i:j].mean(axis=2) for i, j in cortes], axis=1)    # (epocas, ventanas, canales)
+
+    def fit(self, X, y):
+        from sklearn.covariance import LedoitWolf
+        V, y = self._ventanas(np.asarray(X)), np.asarray(y)
+        self.filtros_ = []
+        for k in range(V.shape[1]):
+            v1, v0 = V[y == 1, k], V[y == 0, k]
+            resid = np.vstack([v1 - v1.mean(0), v0 - v0.mean(0)])
+            Sw = LedoitWolf().fit(resid).covariance_
+            w = np.linalg.solve(Sw, v1.mean(0) - v0.mean(0))
+            self.filtros_.append(w / (np.linalg.norm(w) + 1e-12))
+        self.filtros_ = np.array(self.filtros_)
+        return self
+
+    def transform(self, X):
+        return np.einsum('evc,vc->ev', self._ventanas(np.asarray(X)), self.filtros_)
+
+    def fit_transform(self, X, y=None):
+        return self.fit(X, y).transform(X)
+
+
+VISTAS_ERRP = {'dos': ('temporal', 'geometrica'), 'tres': ('temporal', 'geometrica', 'theta'),
+               # referencias (estudios/detector_referencias.py): cada una sola, para compararlas con las de arriba
+               'beamformer': ('beamformer',), 'xdawn': ('xdawn',)}
 
 
 class DetectorErrP:
@@ -1313,7 +1361,7 @@ class DetectorErrP:
         self.umbral = 0.5
 
     def _pipe(self, canales=None, vistas=None):
-        from pyriemann.estimation import ERPCovariances
+        from pyriemann.estimation import ERPCovariances, XdawnCovariances
         from pyriemann.tangentspace import TangentSpace
         from sklearn.calibration import CalibratedClassifierCV
         from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -1330,6 +1378,11 @@ class DetectorErrP:
             'geometrica': make_pipeline(sub(), ERPCovariances(estimator='oas'), TangentSpace(metric='riemann'),
                                         LogisticRegression(class_weight='balanced', max_iter=2000)),
             'theta': make_pipeline(FunctionTransformer(_potencia_theta), StandardScaler(),
+                                   LogisticRegression(class_weight='balanced', max_iter=2000)),
+            'beamformer': make_pipeline(sub(), BeamformerFisher(),
+                                        LinearDiscriminantAnalysis(solver='lsqr', shrinkage='auto')),
+            'xdawn': make_pipeline(sub(), XdawnCovariances(nfilter=min(2, len(canales)), estimator='oas'),
+                                   TangentSpace(metric='riemann'),
                                    LogisticRegression(class_weight='balanced', max_iter=2000)),
         }
         fusion = VotingClassifier([(v, piezas[v]) for v in VISTAS_ERRP[vistas or self.vistas]], voting='soft')

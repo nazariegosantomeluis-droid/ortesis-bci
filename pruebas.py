@@ -3540,6 +3540,33 @@ def asr_artefactos():
 
 
 @prueba
+def detector_referencias():
+    """Las vistas de referencia del detector de ErrP (R3): el beamformer de Fisher por ventana solapada separa
+    dos clases sinteticas y se ajusta sin mirar la prueba; 'beamformer' y 'xdawn' calibran en el gemelo con
+    el umbral de Neyman-Pearson, informan y se pueden guardar."""
+    import pickle
+    import cerebro_sintetico as cs
+    import hardware as hw
+    rng = np.random.default_rng(0)
+    n, fs = 120, 250
+    X = rng.normal(size=(n, 3, fs))
+    y = np.arange(n) % 2
+    X[y == 1, :, int(0.55 * fs):int(0.6 * fs)] += np.array([1.0, -0.5, 0.8])[:, None]   # 350-400 ms tras el movimiento
+    bf = hw.BeamformerFisher()
+    F = bf.fit_transform(X[:80], y[:80])
+    assert F.shape == (80, bf.filtros_.shape[0]) and bf.filtros_.shape[1] == 3
+    Fp = bf.transform(X[80:])
+    k = int(np.argmax(np.abs(F[y[:80] == 1].mean(0) - F[y[:80] == 0].mean(0))))
+    assert Fp[y[80:] == 1, k].mean() > Fp[y[80:] == 0, k].mean()          # separa en datos que no vio
+    X, y = cs.sesion_errp(120, semilla=0)
+    for v in ('beamformer', 'xdawn'):
+        det = hw.DetectorErrP(canales=config.indices('errp'), vistas=v).ajustar(X, y)
+        assert det.ba > 0.6 and det.espec >= 0.8, (v, det.ba, det.espec)
+        assert 0.0 <= pickle.loads(pickle.dumps(det)).p_error(X[0]) <= 1.0
+    return 'beamformer de Fisher separa sin mirar la prueba; beamformer y xdawn calibran, informan y se guardan'
+
+
+@prueba
 def cerebro_sintetico():
     """El gemelo del piloto produce MI decodificable y un ErrP con la forma y latencia correctas."""
     import cerebro_sintetico as cs
@@ -6117,7 +6144,7 @@ RAPIDAS = ['contrato', 'vigilante', 'semaforo_piloto', 'retroceso', 'agente_basi
            'paso_sin_movimiento',
            'iic_estimador', 'gemelo_embodiment',
            'orquestador_ajenos', 'cuestionario', 'deriva_reloj', 'plan_caos', 'caos_sim',
-           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'app_web', 'perfil_ictus_gemelo', 'asr_artefactos', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
+           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'app_web', 'perfil_ictus_gemelo', 'asr_artefactos', 'detector_referencias', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
            'detector_umbral_anidado', 'decoder_preentrenado', 'intervalo_por_ensayos', 'senal_valida', 'ortesis_sin_ack',
            'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'telemetria_usb_en_movimiento', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
            'estado_sistema', 'memoria_sesiones',
