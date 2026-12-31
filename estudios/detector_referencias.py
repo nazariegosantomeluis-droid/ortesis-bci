@@ -11,6 +11,18 @@ cuantos sujetos el CP3 daria GO. Perfiles del gemelo: 'estandar' e 'ictus' (cere
 La regla del proyecto: una referencia se adopta solo si mejora la BA real por encima de la dispersion entre
 sujetos (diferencia pareada con su desviacion), sin inflar la reportada.
 
+Resultado (30 de diciembre de 2026, 16 sujetos por perfil; BA real media +- desviacion; diferencia pareada
+contra 'actual'):
+  estandar: actual 0.807 +- 0.034 (CP3 GO 11/16) | tres 0.810 (+0.003 +- 0.015) | dos 0.768 (-0.039)
+            beamformer 0.720 (-0.088 +- 0.039, mejor en 1 de 16) | xdawn 0.740 (-0.068 +- 0.031, mejor en 1 de 16)
+  ictus:    actual 0.650 +- 0.039 (CP3 GO 0/16) | tres 0.661 (+0.011 +- 0.024) | dos 0.584 (-0.066)
+            beamformer 0.545 (-0.105 +- 0.061, mejor en 1 de 16) | xdawn 0.581 (-0.068 +- 0.052, mejor en 0 de 16)
+  -> Ninguna referencia se adopta: las dos son PEORES que el detector actual en los dos perfiles. Ninguna infla
+     la BA reportada (todas quedan por debajo de la real). Ojo con el sesgo: el ErrP y la theta del gemelo los
+     programamos nosotros, y la fusion actual (temporal + geometrica + theta) se afino contra ese gemelo; en la
+     literatura el LDA con encogimiento es lo mas robusto con EEG real. Por eso las vistas quedan disponibles
+     (no estan en config.candidatos) para probarlas offline con la proxima grabacion real.
+
 Uso: python estudios/detector_referencias.py [sujetos] [perfiles separados por coma]
 """
 import sys

@@ -20,6 +20,16 @@ CRITERIO FIJADO ANTES DE CORRER (30 de diciembre de 2026; este archivo se guardo
     agente no ayuda y no se propone ningun corte. No se ajusta nada despues de ver los resultados.
 Se reporta tambien la fraccion del tiempo con el aprendizaje congelado en el bloque real tras perturbar.
 
+RESULTADO (30 de diciembre de 2026, corrida unica con el criterio de arriba ya guardado en git):
+  ictus_45   BA real 0.61: real 4/16, sham 0/16; error 0.485 vs 0.498; sham - real +0.013 [-0.001, +0.029]; congelado 14 %
+  ictus_50   BA real 0.64: real 7/16, sham 0/16; error 0.460 vs 0.500; sham - real +0.040 [+0.021, +0.062]; congelado 8 %
+  ictus_55   BA real 0.66: real 9/16, sham 0/16; error 0.445 vs 0.499; sham - real +0.054 [+0.031, +0.080]; congelado 3 %
+  ictus_nulo (sin ErrP): real 0/16 -> el control negativo pasa
+  -> Ningun regimen funciona: no se propone corte del CP3 para pacientes. Con 0.64 y 0.66 el agente si baja el
+     error contra el sham (el intervalo excluye el 0), pero se recupera en menos de la mitad de las sesiones.
+     El detector de ErrP tiene que mejorar antes de probar el agente con pacientes. En este perfil la BA
+     reportada quedo 0.03 a 0.05 POR ENCIMA de la real (en el barrido de perfil_ictus.py quedaba por debajo).
+
 SOLO es el gemelo: el perfil 'ictus' lo programamos nosotros. Dice que el lazo aguanta (o no) un ErrP debil e
 inestable, no como sera con un paciente.
 

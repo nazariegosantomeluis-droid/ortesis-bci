@@ -10,6 +10,16 @@ Se reporta la BA real (todas las epocas de prueba), la BA real en las epocas que
 artefacto (las unicas de las que aprende el agente) y la fraccion marcada como artefacto.
 OJO: el gemelo programa sus propios artefactos; la prueba que decide es offline sobre EEG real.
 
+Resultado (30 de diciembre de 2026, 8 sujetos por perfil; diferencia pareada contra sin ASR):
+  estandar: sin ASR BA 0.742 (limpias 0.780; 17.2 % marcadas como artefacto) | k=20 0.756 (16.5 %)
+            k=10 0.772 (3.3 %; +0.030 +- 0.042) | k=5 0.779 (0.3 %; +0.037 +- 0.025), limpias 0.780
+  ictus:    sin ASR BA 0.575 (limpias 0.591; 17.3 %) | k=20 0.573 | k=10 0.568 (3.5 %) | k=5 0.571 (0.3 %; -0.004 +- 0.054)
+  -> Con k=5, las epocas que el detector descarta por artefacto bajan de ~17 % a 0.3 % y la BA en las epocas
+     limpias no cambia: en el gemelo ASR NO borra el ErrP. La BA de todas las epocas sube en el perfil estandar
+     (+0.037) y no cambia en el ictus. Lo que gana el lazo es ~17 % mas epocas de las que aprender, no un mejor
+     detector. NO se mete al lazo todavia: los parpadeos del gemelo tienen un patron espacial fijo (lo mas
+     facil para ASR) y lo que decide es EEG real; falta medir tambien el efecto en el agente.
+
 Uso: python estudios/asr_banco.py [sujetos] [perfil]
 """
 import sys
