@@ -27,6 +27,68 @@ def filtrar(x, banda, fs, red=config.RED_HZ):
     return sosfiltfilt(sos, sosfiltfilt(tf2sos(b, a), x, axis=-1), axis=-1)
 
 
+class ASR:
+    """Artifact Subspace Reconstruction (Kothe y Jung; Mullen et al. 2015), implementacion propia y sencilla
+    para los 8 canales del casco. EXPERIMENTAL: solo se usa en estudios/asr_banco.py; ningun camino del lazo
+    lo llama.
+
+    - ajustar(reposo): con ~60 s de reposo (canales x muestras, ya filtrado 1-40 Hz) estima la mezcla
+      M = raiz de la covarianza y, en el espacio de sus componentes, la amplitud tipica de cada componente en
+      ventanas de 0.5 s con estadistica robusta (mediana y MAD): asi unos parpadeos en el reposo no inflan el
+      umbral. Umbral de cada componente = mediana + k * desviacion robusta.
+    - limpiar(x): por ventanas de 0.5 s (paso 0.25 s, mezcladas con una ventana de Hann), las componentes
+      principales de la ventana cuya varianza pasa el umbral se quitan y se reconstruyen desde las demas con
+      la mezcla del reposo. k chico = limpia mas (y puede borrar senal: el ErrP frontal se parece a un
+      artefacto ocular); la literatura sugiere k de 5 a 10 y advierte que con 4 canales o menos sobrecorrige."""
+
+    def __init__(self, k=10.0, fs=config.FLUJOS['EEG'][2], ventana_s=0.5):
+        self.k, self.fs, self.n = float(k), fs, int(ventana_s * fs)
+
+    def _ventanas(self, x):
+        paso = self.n // 2
+        return [i for i in range(0, max(1, x.shape[1] - self.n + 1), paso)]
+
+    def ajustar(self, reposo):
+        from scipy.linalg import sqrtm
+        x = np.asarray(reposo, dtype=float)
+        C = np.cov(x)
+        self.M = np.real(sqrtm(C))
+        d, V = np.linalg.eigh(self.M)
+        Y = V.T @ x                                            # componentes de la mezcla
+        rms = np.array([np.sqrt(np.mean(Y[:, i:i + self.n] ** 2, axis=1)) for i in self._ventanas(x)])
+        med = np.median(rms, axis=0)
+        sd = 1.4826 * np.median(np.abs(rms - med), axis=0)
+        self.T = np.diag(med + self.k * sd) @ V.T              # umbral en el espacio de los canales
+        return self
+
+    def limpiar(self, x):
+        x0 = np.asarray(x, dtype=float)
+        if x0.shape[1] < self.n:
+            return x0.copy()
+        borde = self.n // 2                                    # reflejo en los bordes: la Hann no pesa 0 ahi
+        x = np.pad(x0, ((0, 0), (borde, borde)), mode='reflect')
+        c, n = x.shape
+        salida, peso = np.zeros_like(x), np.zeros(n)
+        hann = np.hanning(self.n)
+        inicios = self._ventanas(x)
+        if inicios[-1] + self.n < n:
+            inicios.append(n - self.n)
+        self.reconstruidas = 0
+        for i in inicios:
+            seg = x[:, i:i + self.n]
+            d, V = np.linalg.eigh(np.cov(seg))
+            quitar = d > np.sum((self.T @ V) ** 2, axis=0)     # varianza de la componente > umbral proyectado
+            if quitar.any():
+                self.reconstruidas += 1
+                conservar = (~quitar)[:, None] * (V.T @ self.M)       # filas = componentes de la ventana
+                R = self.M @ np.linalg.pinv(conservar) @ V.T
+                seg = R @ seg
+            salida[:, i:i + self.n] += seg * hann
+            peso[i:i + self.n] += hann
+        peso[peso < 1e-6] = 1.0
+        return (salida / peso)[:, borde:borde + x0.shape[1]]
+
+
 def canal_ok(rms_uv, red, saturado):
     """CP1: un canal esta bien si su rms (1-40 Hz) esta entre 3 y 60 uV, su 60 Hz bajo el umbral y no se satura."""
     return bool(3 < rms_uv < 60 and red < config.CP1_RED['umbral'] and saturado == 0)

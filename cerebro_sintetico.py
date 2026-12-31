@@ -413,20 +413,29 @@ def sesion_mi(n=40, **k):
     return np.array(X), np.array(y)
 
 
-def sesion_errp(n=100, p_error=0.3, **k):
-    """Epocas de ErrP (n, canales, 1 s) alrededor del movimiento, y etiquetas (1 = error)."""
+def sesion_errp(n=100, p_error=0.3, asr_k=None, **k):
+    """Epocas de ErrP (n, canales, 1 s) alrededor del movimiento, y etiquetas (1 = error).
+    asr_k (estudios/asr_banco.py): antes de todo, 60 s de reposo calibran un hardware.ASR con ese k, y cada
+    tramo crudo (8 canales, 1-40 Hz) pasa por el antes del filtro del ErrP. Sin asr_k, nada cambia."""
     import hardware as hw
     cer = Cerebro(_args(**k))
     rng = np.random.default_rng(cer.a.semilla + 2)
     t, X, y = 0.0, [], []
     antes = -config.EPOCA_ERRP[0]
+    asr = None
+    if asr_k is not None:          # otro Cerebro con la misma semilla: misma cabeza, y las epocas son las mismas que sin ASR
+        reposo, _ = _bloque(Cerebro(_args(**k)), 0.0, 60.0)
+        asr = hw.ASR(asr_k).ajustar(hw.filtrar(reposo, (1.0, 40.0), FS))
     for _ in range(n):
         err = bool(rng.random() < p_error)
         cer.meta = 1
         pre, t = _bloque(cer, t, 1.5)
         cer.movimiento(t + 1 / FS, err)
         post, t = _bloque(cer, t, 1.2)
-        xf = hw.filtrar(np.hstack([pre, post]), config.BANDA_ERRP, FS)
+        crudo = np.hstack([pre, post])
+        if asr is not None:
+            crudo = asr.limpiar(hw.filtrar(crudo, (1.0, 40.0), FS))
+        xf = hw.filtrar(crudo, config.BANDA_ERRP, FS)
         i0 = pre.shape[1] - int(antes * FS) + 1
         e = xf[:, i0:i0 + int(FS)]
         X.append(e - e[:, :int(antes * FS)].mean(axis=1, keepdims=True))

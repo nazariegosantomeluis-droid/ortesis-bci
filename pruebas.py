@@ -3516,6 +3516,30 @@ def perfil_ictus_gemelo():
 
 
 @prueba
+def asr_artefactos():
+    """hardware.ASR (R4, experimental): sin artefactos no toca la senal; un parpadeo grande en un canal se quita
+    reconstruyendolo desde los demas; los bordes quedan bien; y sesion_errp(asr_k=...) da las MISMAS epocas
+    (mismas etiquetas) que sin ASR, para comparar pareado."""
+    import cerebro_sintetico as cs
+    import hardware as hw
+    rng = np.random.default_rng(0)
+    A = rng.normal(size=(8, 8))
+    asr = hw.ASR(k=5).ajustar(A @ rng.normal(size=(8, 250 * 60)))
+    x = A @ rng.normal(size=(8, 700))
+    assert np.allclose(asr.limpiar(x), x) and asr.reconstruidas == 0
+    y = x.copy()
+    y[0, 200:275] += 200 * np.sin(np.linspace(0, np.pi, 75))
+    limpio = asr.limpiar(y)
+    assert np.abs(limpio[0, 200:275]).max() < 0.2 * np.abs(y[0, 200:275]).max() and asr.reconstruidas > 0
+    assert np.allclose(limpio[:, 450:], y[:, 450:])                       # lejos del parpadeo no cambia
+    assert np.allclose(asr.limpiar(x[:, :50]), x[:, :50])                 # mas corto que una ventana: tal cual
+    X0, y0 = cs.sesion_errp(12, semilla=3)
+    X1, y1 = cs.sesion_errp(12, semilla=3, asr_k=10.0)
+    assert np.array_equal(y0, y1) and X0.shape == X1.shape
+    return 'sin artefacto intacta; el parpadeo baja mas de 80 %; mismas epocas con y sin ASR'
+
+
+@prueba
 def cerebro_sintetico():
     """El gemelo del piloto produce MI decodificable y un ErrP con la forma y latencia correctas."""
     import cerebro_sintetico as cs
@@ -6093,7 +6117,7 @@ RAPIDAS = ['contrato', 'vigilante', 'semaforo_piloto', 'retroceso', 'agente_basi
            'paso_sin_movimiento',
            'iic_estimador', 'gemelo_embodiment',
            'orquestador_ajenos', 'cuestionario', 'deriva_reloj', 'plan_caos', 'caos_sim',
-           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'app_web', 'perfil_ictus_gemelo', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
+           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'app_web', 'perfil_ictus_gemelo', 'asr_artefactos', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
            'detector_umbral_anidado', 'decoder_preentrenado', 'intervalo_por_ensayos', 'senal_valida', 'ortesis_sin_ack',
            'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'telemetria_usb_en_movimiento', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
            'estado_sistema', 'memoria_sesiones',
