@@ -61,16 +61,30 @@ W_ALFA = np.array([0.10, 0.25, 0.25, 0.25, 0.60, 0.90, 1.00, 0.90])      # occip
 W_PARPADEO = np.array([1.00, 0.10, 0.20, 0.10, 0.05, 0.00, 0.00, 0.00])  # frontal
 W_THETA = np.array([1.00, 0.25, 0.80, 0.25, 0.40, 0.05, 0.05, 0.05])     # theta frontal de la linea media
 
+# Perfiles del piloto. 'ictus' es un piloto mas dificil para someter a prueba de esfuerzo al detector y al
+# agente antes de probar con pacientes: ErrP mas chico y con latencia menos estable, ERD mas debil y theta
+# mas chica. La literatura reporta en ictus un ErrP detectable pero menos estable entre dias y personas
+# (BA de 0.62 a 0.72 entre dias o entre personas) y una ERD mas difusa; NO da amplitudes. Por eso la
+# amplitud del ErrP se eligio con un barrido (estudios/perfil_ictus.py, 30 de diciembre, 8 sujetos, jitter 0.06 s,
+# ERD 0.15, theta = amplitud / 2) para que la BA REAL del detector actual caiga cerca de 0.65 con 120 epocas:
+# 6.0 uV -> 0.708, 5.5 -> 0.677, 5.0 -> 0.627, 4.5 -> 0.583, 4.0 -> 0.546, 3.0 -> 0.503. Lo programamos
+# nosotros: no es un paciente.
+PERFILES = {
+    'estandar': {},
+    'ictus': {'errp': 5.0, 'errp_jitter': 0.06, 'erd': 0.15, 'theta': 2.5},
+}
+
 # Tarea 2 (embodiment): con --embodiment e, la respuesta visual a un movimiento PROPIO se atenua
 # a (1 - ATENUACION_MAX * e); la de un movimiento ajeno no. El efecto lo programamos nosotros:
 # el gemelo solo sirve para verificar que el IIC lo recupera, no para afirmar que existe.
 ATENUACION_MAX = 0.5
 
 
-def plantilla_errp(error, amp_uv, rng):
-    """ERP de retroalimentacion (1 s). Error: Ne/Pe/N tardia. Correcto: P300 chico."""
+def plantilla_errp(error, amp_uv, rng, jitter_s=0.03):
+    """ERP de retroalimentacion (1 s). Error: Ne/Pe/N tardia. Correcto: P300 chico. jitter_s es la
+    desviacion de la latencia entre ensayos (el perfil 'ictus' la sube: ErrP menos estable)."""
     t = np.arange(int(FS)) / FS
-    lat = rng.normal(0, 0.03)
+    lat = rng.normal(0, jitter_s)
     a = amp_uv * rng.uniform(0.7, 1.3)
     g = lambda mu, sd: np.exp(-((t - mu - lat) ** 2) / (2 * sd ** 2))
     visual = 2.0 * g(0.32, 0.06)
@@ -197,7 +211,7 @@ class Cerebro:
         intencion, ErrP fronto-central."""
         n1 = self.a.n1 * (1 - ATENUACION_MAX * getattr(self.a, 'embodiment', 0.0) if propio else 1.0)
         with self.lock:
-            self.eventos.append((t, plantilla_errp(error, self.a.errp, self.rng), W_ERRP))
+            self.eventos.append((t, plantilla_errp(error, self.a.errp, self.rng, getattr(self.a, 'errp_jitter', 0.03)), W_ERRP))
             self.eventos.append((t, plantilla_visual(n1, self.rng_cuerpo), W_VISUAL))
             if error and getattr(self.a, 'theta', 0.0) > 0:
                 self.eventos.append((t, plantilla_theta(self.a.theta, self.rng_cuerpo), W_THETA))
@@ -369,7 +383,10 @@ class Salida:
 # para comparar decoders/detectores o elegir parametros antes del domingo.
 def _args(**k):
     a = argparse.Namespace(erd=0.25, errp=6.0, n1=4.0, theta=3.0, fatiga=0.0, parpadeos=0.15, cabeza=0.0,
-                           perdidas_bt=0.0, semilla=0, caos=None, caos_desde='calibracion', embodiment=0.5)
+                           perdidas_bt=0.0, semilla=0, caos=None, caos_desde='calibracion', embodiment=0.5, errp_jitter=0.03)
+    perfil = k.pop('perfil', None)
+    if perfil:
+        a.__dict__.update(PERFILES[perfil])
     a.__dict__.update(k)
     return a
 
@@ -466,10 +483,11 @@ def banco(a):
     import hardware as hw
     print(f'Banco offline: ERD {a.erd}, ErrP {a.errp} uV, fatiga {a.fatiga}')
     # como la calibracion real: canales y vistas elegidos por validacion anidada
+    print(f'  perfil {a.perfil}: ErrP {a.errp} uV con jitter {a.errp_jitter} s, ERD {a.erd}, theta {a.theta} uV')
     X, y = sesion_mi(40, erd=a.erd, fatiga=a.fatiga, semilla=a.semilla)
     dec = hw.DecoderIM().ajustar(X, y, config.candidatos('decoder'))
     print(f'  decoder MI (40 ensayos): BA {dec.ba:.2f} ({dec.eleccion})')
-    X, y = sesion_errp(120, erd=a.erd, errp=a.errp, theta=a.theta, semilla=a.semilla)
+    X, y = sesion_errp(120, erd=a.erd, errp=a.errp, theta=a.theta, errp_jitter=a.errp_jitter, semilla=a.semilla)
     d = hw.DetectorErrP().ajustar(X, y, config.candidatos('detector'))
     print(f'  detector ErrP (120 epocas): sens {d.sens:.2f}, espec {d.espec:.2f}, BA {d.ba:.2f} ({d.eleccion})')
 
@@ -495,6 +513,10 @@ def main():
                     help='nombre del flujo en formato unicornlsl (la app usa el numero de serie)')
     ap.add_argument('--sin-latencia-mecanica', dest='latencia_mecanica', action='store_false',
                     help='el ErrP se ancla al ACK y no al inicio real del movimiento de la ortesis simulada')
+    ap.add_argument('--errp-jitter', dest='errp_jitter', type=float, default=0.03,
+                    help='desviacion de la latencia del ErrP entre ensayos, en s')
+    ap.add_argument('--perfil', choices=sorted(PERFILES), default='estandar',
+                    help="'ictus': piloto mas dificil (ErrP chico e inestable, ERD debil); lo explicito en la linea gana")
     ap.add_argument('--semilla', type=int, default=0)
     ap.add_argument('--banco', action='store_true', help='evalua decoder y detector offline y sale')
     ap.add_argument('--caos', type=int, default=None, metavar='SEMILLA',
@@ -503,6 +525,8 @@ def main():
                     help='el caos empieza al llegar la senal del lazo (bloque:LAZO_ESTATICO) o desde el arranque')
     ap.add_argument('--caos-nivel', dest='caos_nivel', choices=sorted(config.CAOS), default='estandar',
                     help='estandar o leve (una falla cada 2 a 3 minutos)')
+    previo, _ = ap.parse_known_args()
+    ap.set_defaults(**PERFILES[previo.perfil])          # el perfil cambia los valores por omision
     a = ap.parse_args()
     if a.banco:
         return banco(a)

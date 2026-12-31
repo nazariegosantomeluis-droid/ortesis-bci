@@ -3486,6 +3486,36 @@ def puente_reconecta():
 
 
 @prueba
+def perfil_ictus_gemelo():
+    """El perfil 'ictus' del gemelo (R5): ErrP mas chico y con latencia inestable, ERD debil. Lo explicito gana
+    al perfil, el estandar no cambia nada, y los regimenes ictus de estudios/agente_lento.py llegan al gemelo."""
+    import sys as _sys
+    import cerebro_sintetico as cs
+    a = cs._args(perfil='ictus')
+    assert (a.errp, a.errp_jitter, a.erd, a.theta) == (5.0, 0.06, 0.15, 2.5), vars(a)
+    assert cs._args(perfil='ictus', errp=2.0).errp == 2.0                  # lo explicito gana
+    assert vars(cs._args(perfil='estandar')) == vars(cs._args())          # el estandar es el de siempre
+    # la latencia inestable: el pico del ErrP se dispersa mas entre ensayos
+    picos = {j: np.std([np.argmax(cs.plantilla_errp(True, 6.0, np.random.default_rng(k), j)) for k in range(200)])
+             for j in (0.03, 0.06)}
+    assert picos[0.06] > 1.5 * picos[0.03], picos
+    X, y = cs.sesion_errp(20, semilla=0, perfil='ictus')
+    assert X.shape == (20, 8, int(cs.FS)) and set(y) <= {0, 1}
+    _sys.path.insert(0, str(config.RAIZ / 'estudios'))
+    import agente_lento as al
+    previo = al.REGIMEN
+    try:
+        al.REGIMEN = 'ictus_50'
+        m = al.Mundo2(0)
+        assert (m.cer.a.errp, m.cer.a.errp_jitter, m.cer.a.erd) == (5.0, 0.06, 0.15)
+        al.REGIMEN = 'actual'
+        assert al.Mundo2(0).cer.a.erd == 0.25                               # los regimenes viejos no cambian
+    finally:
+        al.REGIMEN = previo
+    return 'perfil ictus: ErrP 5 uV con jitter 0.06 s, ERD 0.15; lo explicito gana; regimenes ictus en agente_lento'
+
+
+@prueba
 def cerebro_sintetico():
     """El gemelo del piloto produce MI decodificable y un ErrP con la forma y latencia correctas."""
     import cerebro_sintetico as cs
@@ -6063,7 +6093,7 @@ RAPIDAS = ['contrato', 'vigilante', 'semaforo_piloto', 'retroceso', 'agente_basi
            'paso_sin_movimiento',
            'iic_estimador', 'gemelo_embodiment',
            'orquestador_ajenos', 'cuestionario', 'deriva_reloj', 'plan_caos', 'caos_sim',
-           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'app_web', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
+           'caos_agente_vs_sombra', 'senal_sham', 'chequeo_umbral_detector', 'sin_estimulo_visible', 'sin_flujo_eeg', 'app_web', 'perfil_ictus_gemelo', 'orquestador_sham', 'reanudar_sham', 'controles_especificidad', 'copiloto_herramientas', 'copiloto_api_simulada', 'ia_esquemas', 'ia_cliente_tiempos', 'coinvestigador_entre_bloques', 'narrador_jurado', 'tablero_salud', 'tablero_flechas', 'repetir_sesion', 'plan_b_sin_sesion_detenida', 'modelos_del_dia', 'instantanea_estado', 'modelos_hardware',
            'detector_umbral_anidado', 'decoder_preentrenado', 'intervalo_por_ensayos', 'senal_valida', 'ortesis_sin_ack',
            'ortesis_serial_reconecta', 'ortesis_udp', 'ortesis_udp_nervio', 'destello_errp_con_perdidas', 'ortesis_usb', 'telemetria_usb_en_movimiento', 'registro_huecos', 'reloj_contador', 'puente_reconecta', 'cerebro_sintetico',
            'estado_sistema', 'memoria_sesiones',
