@@ -27,6 +27,68 @@ def filtrar(x, banda, fs, red=config.RED_HZ):
     return sosfiltfilt(sos, sosfiltfilt(tf2sos(b, a), x, axis=-1), axis=-1)
 
 
+class ASR:
+    """Artifact Subspace Reconstruction (Kothe y Jung; Mullen et al. 2015), implementacion propia y sencilla
+    para los 8 canales del casco. EXPERIMENTAL: solo se usa en estudios/asr_banco.py; ningun camino del lazo
+    lo llama.
+
+    - ajustar(reposo): con ~60 s de reposo (canales x muestras, ya filtrado 1-40 Hz) estima la mezcla
+      M = raiz de la covarianza y, en el espacio de sus componentes, la amplitud tipica de cada componente en
+      ventanas de 0.5 s con estadistica robusta (mediana y MAD): asi unos parpadeos en el reposo no inflan el
+      umbral. Umbral de cada componente = mediana + k * desviacion robusta.
+    - limpiar(x): por ventanas de 0.5 s (paso 0.25 s, mezcladas con una ventana de Hann), las componentes
+      principales de la ventana cuya varianza pasa el umbral se quitan y se reconstruyen desde las demas con
+      la mezcla del reposo. k chico = limpia mas (y puede borrar senal: el ErrP frontal se parece a un
+      artefacto ocular); la literatura sugiere k de 5 a 10 y advierte que con 4 canales o menos sobrecorrige."""
+
+    def __init__(self, k=10.0, fs=config.FLUJOS['EEG'][2], ventana_s=0.5):
+        self.k, self.fs, self.n = float(k), fs, int(ventana_s * fs)
+
+    def _ventanas(self, x):
+        paso = self.n // 2
+        return [i for i in range(0, max(1, x.shape[1] - self.n + 1), paso)]
+
+    def ajustar(self, reposo):
+        from scipy.linalg import sqrtm
+        x = np.asarray(reposo, dtype=float)
+        C = np.cov(x)
+        self.M = np.real(sqrtm(C))
+        d, V = np.linalg.eigh(self.M)
+        Y = V.T @ x                                            # componentes de la mezcla
+        rms = np.array([np.sqrt(np.mean(Y[:, i:i + self.n] ** 2, axis=1)) for i in self._ventanas(x)])
+        med = np.median(rms, axis=0)
+        sd = 1.4826 * np.median(np.abs(rms - med), axis=0)
+        self.T = np.diag(med + self.k * sd) @ V.T              # umbral en el espacio de los canales
+        return self
+
+    def limpiar(self, x):
+        x0 = np.asarray(x, dtype=float)
+        if x0.shape[1] < self.n:
+            return x0.copy()
+        borde = self.n // 2                                    # reflejo en los bordes: la Hann no pesa 0 ahi
+        x = np.pad(x0, ((0, 0), (borde, borde)), mode='reflect')
+        c, n = x.shape
+        salida, peso = np.zeros_like(x), np.zeros(n)
+        hann = np.hanning(self.n)
+        inicios = self._ventanas(x)
+        if inicios[-1] + self.n < n:
+            inicios.append(n - self.n)
+        self.reconstruidas = 0
+        for i in inicios:
+            seg = x[:, i:i + self.n]
+            d, V = np.linalg.eigh(np.cov(seg))
+            quitar = d > np.sum((self.T @ V) ** 2, axis=0)     # varianza de la componente > umbral proyectado
+            if quitar.any():
+                self.reconstruidas += 1
+                conservar = (~quitar)[:, None] * (V.T @ self.M)       # filas = componentes de la ventana
+                R = self.M @ np.linalg.pinv(conservar) @ V.T
+                seg = R @ seg
+            salida[:, i:i + self.n] += seg * hann
+            peso[i:i + self.n] += hann
+        peso[peso < 1e-6] = 1.0
+        return (salida / peso)[:, borde:borde + x0.shape[1]]
+
+
 def canal_ok(rms_uv, red, saturado):
     """CP1: un canal esta bien si su rms (1-40 Hz) esta entre 3 y 60 uV, su 60 Hz bajo el umbral y no se satura."""
     return bool(3 < rms_uv < 60 and red < config.CP1_RED['umbral'] and saturado == 0)
@@ -1222,7 +1284,55 @@ def _potencia_theta(X, fs=250, pre=-config.EPOCA_ERRP[0]):
     return np.log(np.mean(tramo ** 2, axis=2) + 1e-6)
 
 
-VISTAS_ERRP = {'dos': ('temporal', 'geometrica'), 'tres': ('temporal', 'geometrica', 'theta')}
+class BeamformerFisher:
+    """Vista de referencia del ErrP ("beamformer"): para cada ventana de 50 ms (solapadas cada 25 ms, de
+    150 a 650 ms) un filtro espacial w = (Sw + encogimiento)^-1 (m_error - m_correcto) sobre las medias por
+    canal de esa ventana, y el rasgo es la salida del filtro. Es el filtro lineal que mejor separa las dos
+    clases en cada ventana (criterio de Fisher); despues va un LDA con encogimiento. Lo que recomienda la
+    comparacion de 11 conjuntos de ErrP (Yasemin et al. 2023): implementacion propia, con la covarianza
+    dentro de clase encogida (Ledoit-Wolf) para que aguante con 120 epocas."""
+
+    def __init__(self, fs=250, inicio=0.15, fin=0.65, ancho=0.05, paso=0.025, pre=None):
+        self.fs, self.inicio, self.fin, self.ancho, self.paso = fs, inicio, fin, ancho, paso
+        self.pre = -config.EPOCA_ERRP[0] if pre is None else pre
+
+    def get_params(self, deep=True):
+        return {k: getattr(self, k) for k in ('fs', 'inicio', 'fin', 'ancho', 'paso', 'pre')}
+
+    def set_params(self, **k):
+        for c, v in k.items():
+            setattr(self, c, v)
+        return self
+
+    def _ventanas(self, X):
+        f = self.fs
+        cortes = [(int((self.pre + t) * f), int((self.pre + t + self.ancho) * f))
+                  for t in np.arange(self.inicio, self.fin - self.ancho + 1e-9, self.paso)]
+        return np.stack([X[:, :, i:j].mean(axis=2) for i, j in cortes], axis=1)    # (epocas, ventanas, canales)
+
+    def fit(self, X, y):
+        from sklearn.covariance import LedoitWolf
+        V, y = self._ventanas(np.asarray(X)), np.asarray(y)
+        self.filtros_ = []
+        for k in range(V.shape[1]):
+            v1, v0 = V[y == 1, k], V[y == 0, k]
+            resid = np.vstack([v1 - v1.mean(0), v0 - v0.mean(0)])
+            Sw = LedoitWolf().fit(resid).covariance_
+            w = np.linalg.solve(Sw, v1.mean(0) - v0.mean(0))
+            self.filtros_.append(w / (np.linalg.norm(w) + 1e-12))
+        self.filtros_ = np.array(self.filtros_)
+        return self
+
+    def transform(self, X):
+        return np.einsum('evc,vc->ev', self._ventanas(np.asarray(X)), self.filtros_)
+
+    def fit_transform(self, X, y=None):
+        return self.fit(X, y).transform(X)
+
+
+VISTAS_ERRP = {'dos': ('temporal', 'geometrica'), 'tres': ('temporal', 'geometrica', 'theta'),
+               # referencias (estudios/detector_referencias.py): cada una sola, para compararlas con las de arriba
+               'beamformer': ('beamformer',), 'xdawn': ('xdawn',)}
 
 
 class DetectorErrP:
@@ -1251,7 +1361,7 @@ class DetectorErrP:
         self.umbral = 0.5
 
     def _pipe(self, canales=None, vistas=None):
-        from pyriemann.estimation import ERPCovariances
+        from pyriemann.estimation import ERPCovariances, XdawnCovariances
         from pyriemann.tangentspace import TangentSpace
         from sklearn.calibration import CalibratedClassifierCV
         from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -1268,6 +1378,11 @@ class DetectorErrP:
             'geometrica': make_pipeline(sub(), ERPCovariances(estimator='oas'), TangentSpace(metric='riemann'),
                                         LogisticRegression(class_weight='balanced', max_iter=2000)),
             'theta': make_pipeline(FunctionTransformer(_potencia_theta), StandardScaler(),
+                                   LogisticRegression(class_weight='balanced', max_iter=2000)),
+            'beamformer': make_pipeline(sub(), BeamformerFisher(),
+                                        LinearDiscriminantAnalysis(solver='lsqr', shrinkage='auto')),
+            'xdawn': make_pipeline(sub(), XdawnCovariances(nfilter=min(2, len(canales)), estimator='oas'),
+                                   TangentSpace(metric='riemann'),
                                    LogisticRegression(class_weight='balanced', max_iter=2000)),
         }
         fusion = VotingClassifier([(v, piezas[v]) for v in VISTAS_ERRP[vistas or self.vistas]], voting='soft')

@@ -482,6 +482,27 @@ python repetir_sesion.py --ultima     # plan B: la app también anima una sesió
 
 **Qué se probó y qué no.** La prueba `app_web` revisa el resumen con eventos a mano (aciertos sin excluidos, la regla de que el evento `mano` manda, el NO GO, el sham), que la vista del piloto no lleve cifras ni bloques, el servidor (páginas, JSON, SSE en ~50 ms, 405 a todo lo que no es GET, sin salir de `web/`) y el lector con un flujo `Estado` de verdad. Se corrió contra una sesión del simulador (`orquestador.py sim`) y se vio en Chromium a ancho de escritorio y de celular, en tema claro y oscuro, sin errores en la consola. **No se ha abierto en un celular ni en una tablet de verdad**, ni se ha medido el retraso por Wi-Fi.
 
+## Antes de pacientes: prueba de esfuerzo «ictus», detectores de referencia y ASR (30 de diciembre)
+
+Tres cosas que salieron de la investigación de necesidades reales (R3, R4 y R5 del informe «Mejoras digitales ortesis BCI»). Las tres se midieron en el gemelo; **ninguna es un resultado con pacientes**.
+
+**El perfil «ictus» del gemelo** (`cerebro_sintetico.py --perfil ictus`, `PERFILES`). En pacientes con ictus el ErrP se detecta, pero es menos estable entre días y entre personas (BA de 0.62 a 0.72), y la desincronización motora es más difusa. La literatura no da amplitudes, así que no se inventaron: se barrió la amplitud del ErrP, con latencia inestable (desviación de 0.06 s) y ERD débil (0.15), hasta que la BA **real** del detector actual cayera cerca de 0.65 (`estudios/perfil_ictus.py`, 8 sujetos): 6 µV → 0.71, 5.5 → 0.68, **5 → 0.63** (el perfil), 4.5 → 0.58, 4 → 0.55.
+
+**Prueba de esfuerzo del agente** (`estudios/esfuerzo_ictus.py`). El criterio se guardó en git **antes** de correrla: un nivel «funciona» si el bloque real se recupera en ≥ 12 de 16, el sham en ≤ 3 de 16 y la diferencia de error excluye el 0; el control sin ErrP debe quedar en ≤ 3 de 16; el corte del CP3 para pacientes sería la BA más baja que funcione.
+
+| ErrP del gemelo | BA real | Real | Sham | Error tras perturbar (real / sham) | Sham − real [IC 90 %] | Congelado |
+|---|---|---|---|---|---|---|
+| 4.5 µV | 0.61 | 4/16 | 0/16 | 0.485 / 0.498 | +0.013 [−0.001, +0.029] | 14 % |
+| 5.0 µV | 0.64 | 7/16 | 0/16 | 0.460 / 0.500 | +0.040 [+0.021, +0.062] | 8 % |
+| 5.5 µV | 0.66 | 9/16 | 0/16 | 0.445 / 0.499 | +0.054 [+0.031, +0.080] | 3 % |
+| sin ErrP (control) | 0.49 | 0/16 | 0/16 | 0.500 / 0.499 | −0.001 | 94 % |
+
+El control negativo pasa (sin ErrP el agente no se mueve), pero **ningún nivel funciona**: con un detector de 0.64 a 0.66 el agente sí baja el error frente al sham, y aun así se recupera en menos de la mitad de las sesiones. No se propone corte del CP3 para pacientes. La conclusión práctica: **antes de probar el agente con pacientes, el detector de ErrP tiene que mejorar**. (Con el perfil estándar, BA viva ~0.82, la referencia es 16 de 16 contra 0 de 16.)
+
+**Dos detectores de referencia** (`estudios/detector_referencias.py`, 16 sujetos por perfil, BA real en 180 épocas que el detector no vio). Las vistas `beamformer` (filtro de Fisher por ventana solapada + LDA con encogimiento, lo más robusto en 11 conjuntos de ErrP) y `xdawn` (xDAWN + espacio tangente) resultaron **peores** que el detector actual: perfil estándar 0.720 y 0.740 contra 0.807; perfil ictus 0.545 y 0.581 contra 0.650 (diferencias pareadas de −0.07 a −0.11, mejores en 0 o 1 de 16 sujetos). No se adoptan. Hay un sesgo a tomar en cuenta: el ErrP y la theta del gemelo los programamos nosotros y la fusión actual se afinó contra ese gemelo, mientras que la literatura con EEG real favorece el LDA con encogimiento. Por eso las dos vistas quedan disponibles (no están en `config.candidatos`) para probarlas con la próxima grabación real.
+
+**ASR sobre los 8 canales** (`hardware.ASR`, `estudios/asr_banco.py`, 8 sujetos, parpadeos y movimientos de cabeza). Con k = 5, las épocas que el detector descarta por artefacto bajan de ~17 % a 0.3 %, y la BA en las épocas limpias no cambia (0.780 contra 0.780): en el gemelo, ASR no borra el ErrP. La BA de todas las épocas sube en el perfil estándar (0.742 → 0.779, +0.037 ± 0.025) y no cambia en el ictus (−0.004 ± 0.054). Lo que gana el lazo es ~17 % más épocas de las que aprender. **No se metió al lazo**: los parpadeos del gemelo tienen un patrón espacial fijo, que es lo más fácil para ASR; lo que decide es EEG real, y falta medir el efecto en el agente.
+
 ## Mano virtual a pantalla completa (`mano_virtual.py`)
 
 Una mano grande que se abre y se cierra con las **mismas órdenes que la órtesis**. Sirve para calibrar el ErrP cuando la órtesis no está lista (el piloto mira esta mano) y como segunda pantalla en la demo.

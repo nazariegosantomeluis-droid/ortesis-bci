@@ -55,6 +55,12 @@ REGIMENES = {
     # CONTROL NEGATIVO: el gemelo no produce ErrP. Un agente que aprende del ErrP NO debe
     # recuperarse aqui; si se recupera, lo mueve otra cosa (el supuesto de metas balanceadas).
     'nulo':   {'errp': 0.0, 'theta': 0.0, 'candidatos': None},
+    # Perfil 'ictus' del gemelo (cerebro_sintetico.PERFILES; estudios/esfuerzo_ictus.py): ErrP de 4.5, 5.0 y
+    # 5.5 uV con latencia inestable (BA real del detector 0.58, 0.63 y 0.68 con 120 epocas) y ERD debil, y
+    # su control negativo sin ErrP
+    **{f'ictus_{int(a * 10)}': {'errp': a, 'theta': a / 2, 'errp_jitter': 0.06, 'erd': 0.15, 'candidatos': None}
+       for a in (4.5, 5.0, 5.5)},
+    'ictus_nulo': {'errp': 0.0, 'theta': 0.0, 'errp_jitter': 0.06, 'erd': 0.15, 'candidatos': None},
 }
 REGIMEN = 'actual'
 # Donde se corta la epoca del ErrP (lo usa estudios/respaldo_ack.py): 'inicio' = el inicio real del
@@ -74,7 +80,9 @@ LATENCIA_MEDIA_S = float(np.mean(config.LATENCIA_MECANICA_SIM_MS)) / 1000
 class Mundo2(Mundo):
     def __init__(self, semilla):
         super().__init__(semilla)
-        self.cer.a.errp, self.cer.a.theta = REGIMENES[REGIMEN]['errp'], REGIMENES[REGIMEN]['theta']
+        for clave, valor in REGIMENES[REGIMEN].items():      # errp, theta y, en los perfiles ictus, jitter y ERD
+            if clave != 'candidatos':
+                setattr(self.cer.a, clave, valor)
 
     def epoca(self, t0):
         """La epoca del movimiento que empezo en t0, cortada como EntradaEEG.epoca."""
